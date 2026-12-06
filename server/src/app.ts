@@ -1,0 +1,51 @@
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import type { DB } from './db.js';
+import { makeAuth } from './auth.js';
+import { authRoutes } from './routes/auth.js';
+import { userRoutes } from './routes/user.js';
+import { adminRoutes } from './routes/admin.js';
+import { webhookRoutes } from './routes/webhooks.js';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    rawBody?: string;
+  }
+}
+
+export async function buildApp(db: DB) {
+  const app = Fastify({ logger: process.env.NODE_ENV === 'test' ? false : { level: 'info' }, bodyLimit: 2 * 1024 * 1024 });
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+    req.rawBody = body as string;
+    try {
+      done(null, body ? JSON.parse(body as string) : {});
+    } catch (e) {
+      done(e as Error, undefined);
+    }
+  });
+  await app.register(cors, { origin: true });
+  await app.register(rateLimit, { global: false });
+  const auth = makeAuth(db);
+  app.get('/api/health', async () => ({ ok: true }));
+  await app.register(authRoutes(db), { prefix: '/api/auth' });
+  await app.register(userRoutes(db, auth), { prefix: '/api' });
+  await app.register(adminRoutes(db, auth), { prefix: '/api/admin' });
+  await app.register(webhookRoutes(db), { prefix: '/api/webhooks' });
+
+  const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');
+  if (existsSync(webDist)) {
+    await app.register(fastifyStatic, { root: webDist });
+    app.setNotFoundHandler((req, reply) => (req.url.startsWith('/api/') ? reply.code(404).send({ error: 'Non trovato' }) : reply.sendFile('index.html')));
+  }
+  app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
+    const code = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    if (code >= 500) app.log.error(err);
+    reply.code(code).send({ error: err.message || 'Errore' });
+  });
+  return app;
+}

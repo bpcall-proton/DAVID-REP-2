@@ -1,0 +1,151 @@
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
+import { randomUUID } from 'node:crypto';
+import Stripe from 'stripe';
+import { z } from 'zod';
+import type { DB } from '../db.js';
+import { config } from '../config.js';
+import { buildInstructions, toolsFor } from '../services/assistant.js';
+import { cancelAppointment, createAppointment, listAppointments, updateAppointment } from '../services/agenda.js';
+import { PACKS, activatePlan, applyPack, canUseVoice, consumeMinutes, getSubscription, type Plan } from '../services/billing.js';
+import { openaiFor, voiceFor } from '../services/openai.js';
+import { getPublicSettings, getSettings, saveSettings } from '../services/settings.js';
+import { runTool } from '../services/tools.js';
+
+type Guard = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
+
+const voiceSessions = new Map<string, { userId: number; lastBeat: number }>();
+
+export function billVoice(db: DB, sessionId: string, userId: number, now = Date.now()) {
+  const v = voiceSessions.get(sessionId);
+  if (!v || v.userId !== userId) return null;
+  const seconds = Math.min(90, Math.max(0, (now - v.lastBeat) / 1000));
+  v.lastBeat = now;
+  return consumeMinutes(db, userId, seconds, 'voce');
+}
+
+export const userRoutes =
+  (db: DB, auth: { requireUser: Guard }): FastifyPluginAsync =>
+  async (app) => {
+    app.addHook('preHandler', auth.requireUser);
+    const uid = (req: FastifyRequest) => req.user!.id;
+
+    app.get('/me', async (req) => {
+      const s = getPublicSettings(db, uid(req));
+      return { user: req.user, subscription: getSubscription(db, uid(req)), profile: s.profile, engineMode: s.engine.mode };
+    });
+
+    // ---- Pagina Servizio ----
+    app.get('/service', async (req) => {
+      const sub = getSubscription(db, uid(req));
+      return {
+        subscription: sub,
+        plan: sub.plan_id ? db.prepare('SELECT * FROM plans WHERE id = ?').get(sub.plan_id) : null,
+        plans: db.prepare('SELECT * FROM plans WHERE active = 1 ORDER BY price_cents').all(),
+        packs: PACKS,
+        transactions: db.prepare('SELECT * FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 50').all(uid(req)),
+        demoPayments: config.demoPayments,
+      };
+    });
+
+    app.post('/service/checkout', async (req, reply) => {
+      const body = z.object({ type: z.enum(['plan', 'pack']), id: z.string() }).parse(req.body);
+      const item =
+        body.type === 'plan'
+          ? (db.prepare('SELECT * FROM plans WHERE id = ? AND active = 1').get(body.id) as Plan | undefined)
+          : PACKS.find((p) => p.id === body.id);
+      if (!item) return reply.code(404).send({ error: 'Prodotto non trovato' });
+      if (config.demoPayments) {
+        const ref = `demo_${randomUUID()}`;
+        if (body.type === 'plan') activatePlan(db, uid(req), body.id, ref);
+        else applyPack(db, uid(req), body.id, ref);
+        return { ok: true, demo: true };
+      }
+      if (!config.stripeKey) return reply.code(503).send({ error: 'Pagamenti non configurati' });
+      const stripe = new Stripe(config.stripeKey);
+      const session = await stripe.checkout.sessions.create({
+        mode: 'payment',
+        customer_email: req.user!.email,
+        line_items: [{ quantity: 1, price_data: { currency: 'eur', unit_amount: item.price_cents, product_data: { name: `David — ${item.name}` } } }],
+        success_url: `${config.publicUrl}/servizio?pagamento=ok`,
+        cancel_url: `${config.publicUrl}/servizio?pagamento=annullato`,
+        metadata: { userId: String(uid(req)), type: body.type, id: body.id },
+      });
+      return { url: session.url };
+    });
+
+    app.post('/service/auto-renew', async (req) => {
+      const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body);
+      db.prepare('UPDATE subscriptions SET auto_renew = ? WHERE user_id = ?').run(enabled ? 1 : 0, uid(req));
+      return getSubscription(db, uid(req));
+    });
+
+    // ---- Impostazioni ----
+    app.get('/settings', async (req) => getPublicSettings(db, uid(req)));
+    app.put('/settings', async (req) => {
+      const saved = saveSettings(db, uid(req), req.body);
+      const phone = saved.integrations.sipNumber || saved.integrations.twilioFromNumber;
+      if (phone) db.prepare('UPDATE users SET phone_number = ? WHERE id = ?').run(phone, uid(req));
+      return saved;
+    });
+
+    // ---- Agenda, messaggi, compiti ----
+    app.get('/appointments', async (req) => {
+      const q = req.query as { from?: string; to?: string };
+      const from = q.from ? new Date(q.from) : new Date(Date.now() - 86400000);
+      const to = q.to ? new Date(q.to) : new Date(Date.now() + 30 * 86400000);
+      return listAppointments(db, uid(req), from, to);
+    });
+    app.post('/appointments', async (req, reply) => {
+      const r = createAppointment(db, uid(req), { ...(req.body as any), source: 'manuale' });
+      return r.ok ? r.appointment : reply.code(409).send(r);
+    });
+    app.patch('/appointments/:id', async (req, reply) => {
+      const r = updateAppointment(db, uid(req), Number((req.params as { id: string }).id), req.body as any);
+      return r.ok ? r.appointment : reply.code(409).send(r);
+    });
+    app.delete('/appointments/:id', async (req) => cancelAppointment(db, uid(req), Number((req.params as { id: string }).id)));
+    app.get('/messages', async (req) => db.prepare('SELECT * FROM messages WHERE user_id = ? ORDER BY id DESC LIMIT 100').all(uid(req)));
+    app.get('/calls', async (req) => db.prepare('SELECT * FROM calls WHERE user_id = ? ORDER BY id DESC LIMIT 50').all(uid(req)));
+    app.get('/tasks', async (req) => db.prepare('SELECT * FROM tasks WHERE user_id = ? ORDER BY id DESC LIMIT 50').all(uid(req)));
+    app.get('/memories', async (req) => db.prepare('SELECT * FROM memories WHERE user_id = ? ORDER BY id DESC').all(uid(req)));
+    app.delete('/memories', async (req) => {
+      db.prepare('DELETE FROM memories WHERE user_id = ?').run(uid(req));
+      return { ok: true };
+    });
+
+    // ---- Voce in tempo reale (GPT Realtime via WebRTC) ----
+    app.post('/realtime/session', async (req, reply) => {
+      if (!canUseVoice(db, uid(req))) return reply.code(402).send({ error: 'Minuti esauriti: rinnova o ricarica dalla Pagina Servizio.' });
+      const s = getSettings(db, uid(req));
+      const client = openaiFor(s);
+      const secret = await client.realtime.clientSecrets.create({
+        expires_after: { anchor: 'created_at', seconds: 600 },
+        session: {
+          type: 'realtime',
+          model: config.realtimeModel,
+          instructions: buildInstructions('web', s),
+          audio: {
+            input: { transcription: { model: 'gpt-4o-mini-transcribe' }, turn_detection: { type: 'semantic_vad' } },
+            output: { voice: voiceFor(s) as any },
+          },
+          tools: toolsFor('web', s) as any,
+        },
+      });
+      const sessionId = randomUUID();
+      voiceSessions.set(sessionId, { userId: uid(req), lastBeat: Date.now() });
+      return { clientSecret: secret.value, model: config.realtimeModel, sessionId, minutesLeft: getSubscription(db, uid(req)).minutes_left };
+    });
+
+    app.post('/realtime/heartbeat', async (req) => {
+      const { sessionId, end } = z.object({ sessionId: z.string(), end: z.boolean().optional() }).parse(req.body);
+      const sub = billVoice(db, sessionId, uid(req));
+      if (end) voiceSessions.delete(sessionId);
+      const minutesLeft = sub?.minutes_left ?? getSubscription(db, uid(req)).minutes_left;
+      return { minutesLeft, stop: minutesLeft <= 0 };
+    });
+
+    app.post('/tools/call', async (req) => {
+      const { name, args } = z.object({ name: z.string(), args: z.record(z.string(), z.any()).default({}) }).parse(req.body);
+      return { output: await runTool(db, uid(req), name, args, 'web') };
+    });
+  };

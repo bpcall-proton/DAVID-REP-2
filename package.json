@@ -1,0 +1,18 @@
+{
+  "name": "david-assistente",
+  "private": true,
+  "version": "0.1.0",
+  "description": "David: assistente personale e segretaria telefonica AI con avatar olografico",
+  "workspaces": ["server", "web"],
+  "scripts": {
+    "dev": "concurrently -n server,web \"npm run dev -w server\" \"npm run dev -w web\"",
+    "build": "npm run build -w web && npm run build -w server",
+    "start": "npm run start -w server",
+    "lint": "npm run lint -w server && npm run lint -w web",
+    "test": "npm test -w server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "engines": { "node": ">=20.19" }
+}
