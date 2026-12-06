@@ -1,0 +1,32 @@
+import { randomBytes } from 'node:crypto';
+
+const env = process.env;
+
+export const config = {
+  port: Number(env.PORT ?? 8787),
+  dbPath: env.DATABASE_PATH ?? 'david.db',
+  appSecret: env.APP_SECRET ?? randomBytes(32).toString('hex'),
+  publicUrl: env.PUBLIC_URL ?? 'http://localhost:5173',
+  adminEmail: env.ADMIN_EMAIL ?? 'admin@david.local',
+  adminPassword: env.ADMIN_PASSWORD?.trim() ?? '',
+  openaiKey: env.OPENAI_API_KEY ?? '',
+  realtimeModel: env.REALTIME_MODEL ?? 'gpt-realtime',
+  defaultVoice: env.REALTIME_VOICE ?? 'marin',
+  searchModel: env.SEARCH_MODEL ?? 'gpt-4.1-mini',
+  codexModel: env.CODEX_MODEL ?? 'gpt-5-codex',
+  openaiWebhookSecret: env.OPENAI_WEBHOOK_SECRET ?? '',
+  stripeKey: env.STRIPE_SECRET_KEY ?? '',
+  stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? '',
+  demoPayments: (env.DEMO_PAYMENTS ?? (env.STRIPE_SECRET_KEY ? 'false' : 'true')) === 'true',
+  smtp: {
+    host: env.SMTP_HOST ?? '',
+    port: Number(env.SMTP_PORT ?? 587),
+    user: env.SMTP_USER ?? '',
+    pass: env.SMTP_PASS ?? '',
+    from: env.SMTP_FROM ?? '',
+  },
+};
+
+if (!env.APP_SECRET) {
+  console.warn('[david] APP_SECRET non impostato: uso un segreto temporaneo (i login scadono al riavvio).');
+}
