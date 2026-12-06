@@ -22,7 +22,8 @@ const GROUPS: Array<{ title: string; hint?: string; fields: Field[] }> = [
       ['profile', 'phoneGreeting', 'Saluto telefonico', 'textarea'],
       ['profile', 'vipContacts', 'Contatti VIP (uno per riga: numeri o email da passare subito)', 'list'],
       ['profile', 'confirmBeforeSend', 'Chiedi conferma prima di inviare email e WhatsApp', 'bool'],
-      ['profile', 'avatarUrl', 'URL modello avatar 3D (GLB con blendshape ARKit, opzionale)'],
+      ['profile', 'avatarStyle', 'Avatar: ritratto olografico o viso 3D', 'select', ['ologramma', '3d']],
+      ['profile', 'avatarUrl', 'URL modello avatar 3D (GLB con blendshape ARKit o visemi Oculus, opzionale)'],
     ],
   },
   {

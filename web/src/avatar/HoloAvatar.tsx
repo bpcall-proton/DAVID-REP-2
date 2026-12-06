@@ -4,7 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { LipSync } from './lipsync';
+import { VISEMES, VISEME_TO_ARKIT, type LipSync } from './lipsync';
 
 export type AvatarState = 'sleeping' | 'idle' | 'listening' | 'thinking' | 'speaking';
 
@@ -24,6 +24,9 @@ interface Props {
 }
 
 const DEFAULT_MODEL = '/avatar/facecap.glb';
+const LIP_SHAPES = [...new Set(Object.values(VISEME_TO_ARKIT).flatMap((m) => Object.keys(m)))].filter(
+  (k) => !k.startsWith('mouthSmile') && !k.startsWith('mouthPress'),
+);
 
 export default function HoloAvatar({ controls, modelUrl, onLoaded }: Props) {
   const host = useRef<HTMLDivElement>(null);
@@ -65,7 +68,7 @@ export default function HoloAvatar({ controls, modelUrl, onLoaded }: Props) {
         root.traverse((o) => {
           const m = o as THREE.Mesh;
           if (m.isMesh) {
-            if (m.morphTargetDictionary && 'jawOpen' in m.morphTargetDictionary) {
+            if (m.morphTargetDictionary && ('jawOpen' in m.morphTargetDictionary || 'viseme_aa' in m.morphTargetDictionary)) {
               face = m;
               dict = m.morphTargetDictionary;
             }
@@ -172,16 +175,30 @@ export default function HoloAvatar({ controls, modelUrl, onLoaded }: Props) {
       set('mouthPress_R', c.state === 'thinking' ? 0.35 : 0, 0.1);
 
       // Labbra sincronizzate con la voce
-      set('jawOpen', lip ? lip.jaw * 0.55 : 0, 0.5);
-      set('mouthFunnel', lip ? lip.round * 0.7 : 0, 0.4);
-      set('mouthPucker', lip ? lip.round * 0.4 : 0, 0.4);
-      set('mouthStretch_L', lip ? lip.wide * 0.4 : 0, 0.4);
-      set('mouthStretch_R', lip ? lip.wide * 0.4 : 0, 0.4);
-      set('mouthLowerDown_L', lip ? lip.jaw * 0.35 : 0, 0.4);
-      set('mouthLowerDown_R', lip ? lip.jaw * 0.35 : 0, 0.4);
-      set('mouthUpperUp_L', lip ? lip.wide * 0.25 : 0, 0.4);
-      set('mouthUpperUp_R', lip ? lip.wide * 0.25 : 0, 0.4);
-      set('mouthClose', lip && lip.level < 0.05 ? 0.1 : 0, 0.3);
+      if (lip?.hasVisemes && 'viseme_aa' in dict) {
+        // Modello con visemi Oculus (es. avatar TalkingHead): li usa direttamente
+        for (const v of VISEMES) set(v, lip.visemes[v] ?? 0, 0.6);
+      } else if (lip?.hasVisemes) {
+        const target: Record<string, number> = {};
+        for (const v of VISEMES) {
+          const w = lip.visemes[v] ?? 0;
+          if (!w) continue;
+          for (const [k, x] of Object.entries(VISEME_TO_ARKIT[v])) target[k] = Math.min(1, (target[k] ?? 0) + x * w);
+        }
+        for (const k of LIP_SHAPES) set(k, target[k] ?? 0, 0.5);
+      } else {
+        for (const v of VISEMES) set(v, 0, 0.3);
+        set('jawOpen', lip ? lip.jaw * 0.55 : 0, 0.5);
+        set('mouthFunnel', lip ? lip.round * 0.7 : 0, 0.4);
+        set('mouthPucker', lip ? lip.round * 0.4 : 0, 0.4);
+        set('mouthStretch_L', lip ? lip.wide * 0.4 : 0, 0.4);
+        set('mouthStretch_R', lip ? lip.wide * 0.4 : 0, 0.4);
+        set('mouthLowerDown_L', lip ? lip.jaw * 0.35 : 0, 0.4);
+        set('mouthLowerDown_R', lip ? lip.jaw * 0.35 : 0, 0.4);
+        set('mouthUpperUp_L', lip ? lip.wide * 0.25 : 0, 0.4);
+        set('mouthUpperUp_R', lip ? lip.wide * 0.25 : 0, 0.4);
+        set('mouthClose', lip && lip.level < 0.05 ? 0.1 : 0, 0.3);
+      }
 
       renderer.render(scene, camera);
     };

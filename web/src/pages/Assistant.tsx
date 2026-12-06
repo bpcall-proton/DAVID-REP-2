@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import HoloAvatar, { type AvatarControls, type AvatarState } from '../avatar/HoloAvatar';
+import PortraitAvatar from '../avatar/PortraitAvatar';
 import { RealtimeVoice, type VoiceStatus } from '../voice/realtime';
 import { WakeWord, wakeWordSupported } from '../voice/wakeword';
 import { useAuth } from '../lib/auth';
@@ -137,7 +138,13 @@ export default function Assistant() {
     <div className={`stage panel-${panel}`}>
       <div className="stage-grid" />
       <div className={`holo ${LAYOUT[panel].cls} holo-${status}`}>
-        {avatarOk ? <HoloAvatar controls={controls} modelUrl={me!.profile.avatarUrl} onLoaded={setAvatarOk} /> : <div className="holo-fallback" />}
+        {!avatarOk ? (
+          <div className="holo-fallback" />
+        ) : me!.profile.avatarStyle === '3d' ? (
+          <HoloAvatar controls={controls} modelUrl={me!.profile.avatarUrl} onLoaded={setAvatarOk} />
+        ) : (
+          <PortraitAvatar controls={controls} onLoaded={setAvatarOk} />
+        )}
         <div className="holo-scan" />
         <div className="holo-base" />
       </div>
