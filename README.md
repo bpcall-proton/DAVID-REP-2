@@ -39,7 +39,12 @@ Produzione: `npm run build && npm start` (il server serve anche il frontend da `
 
 ## Avatar
 
-Modello predefinito `web/public/avatar/facecap.glb` (52 blendshape ARKit, esempio Three.js). Per un volto fotorealistico personalizzato carica un GLB con blendshape ARKit (es. Avaturn, Ready Player Me, MetaHuman esportato) e indica l'URL in Impostazioni.
+Due stili, scelti in Impostazioni → «Avatar»:
+
+- **Ritratto olografico** (predefinito): ritratto NEXORA/BpCall in `web/public/avatar/ologramma/` con pose della bocca, testa che segue lo sguardo, anelli, scanline ed equalizzatore.
+- **Viso 3D**: `web/public/avatar/facecap.glb` (52 blendshape ARKit, esempio Three.js — verificare la licenza prima della vendita) oppure un GLB personale (URL in Impostazioni) con blendshape ARKit o visemi Oculus (`viseme_aa`…, gli stessi degli avatar TalkingHead).
+
+Labiale: [HeadAudio](https://github.com/met4citizen/HeadAudio) (MIT, `web/public/vendor/headaudio/`) riconosce i visemi direttamente dall'audio GPT Realtime nel browser, senza server. Se l'AudioWorklet non è disponibile si usa l'analisi a bande di frequenza.
 
 ## Wake word
 

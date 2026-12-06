@@ -18,6 +18,7 @@ export interface UserSettings {
     vipContacts: string[];
     confirmBeforeSend: boolean;
     avatarUrl: string;
+    avatarStyle: 'ologramma' | '3d';
   };
   engine: {
     mode: EngineMode;
@@ -79,6 +80,7 @@ export const defaultSettings = (): UserSettings => ({
     vipContacts: [],
     confirmBeforeSend: true,
     avatarUrl: '',
+    avatarStyle: 'ologramma',
   },
   engine: {
     mode: 'veloce',

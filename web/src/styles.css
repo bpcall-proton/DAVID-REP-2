@@ -121,6 +121,7 @@ section.card { margin-top: 1rem; }
   transform: translateX(-50%); transition: left 0.9s cubic-bezier(0.22, 1, 0.36, 1), top 0.9s cubic-bezier(0.22, 1, 0.36, 1), width 0.9s, height 0.9s, transform 0.9s;
 }
 .holo canvas { width: 100% !important; height: 100% !important; display: block; }
+.portrait-canvas { -webkit-mask-image: radial-gradient(ellipse 60% 62% at 50% 46%, black 60%, transparent 100%); mask-image: radial-gradient(ellipse 60% 62% at 50% 46%, black 60%, transparent 100%); }
 .holo.pos-left { left: 22%; width: min(420px, 40vw); }
 .holo.pos-right { left: 78%; width: min(420px, 40vw); }
 .holo.pos-top { top: 0; height: min(380px, 42vh); width: min(380px, 50vw); }

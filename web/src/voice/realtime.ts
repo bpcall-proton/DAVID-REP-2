@@ -66,6 +66,9 @@ export class RealtimeVoice {
         this.audio.srcObject = e.streams[0];
         const src = this.ctx!.createMediaStreamSource(e.streams[0]);
         this.lipsync = new LipSync(this.ctx!, src);
+        this.lipsync.enableVisemes().catch(() => {
+          /* browser senza AudioWorklet: resta l'analisi a bande */
+        });
       };
       this.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       pc.addTrack(this.mic.getAudioTracks()[0], this.mic);
