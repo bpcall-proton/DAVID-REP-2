@@ -70,3 +70,20 @@ npm run lint
 ## App Android e Windows
 
 Al primo avvio le app chiedono l'indirizzo del server David (es. `https://david.tuodominio.it`). Il server deve essere pubblicato su un indirizzo pubblico in HTTPS.
+
+
+## Pubblicazione su Vercel (multi-service)
+
+`vercel.json` definisce due servizi nello stesso progetto:
+- `web` (Vite, cartella `web/`) per tutte le pagine;
+- `api` (Fastify, cartella `server/`, avviato da `dist/index.js`) per tutto ciò che inizia con `/api`.
+
+Frontend e backend sono sullo stesso dominio, quindi non serve `VITE_API_URL`.
+
+1. Su vercel.com importa il repository `bpcall-proton/david-assistente` (cartella principale, senza impostare un framework).
+2. In Settings → Environment Variables inserisci le variabili di `.env.example`. Obbligatorie: `APP_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `PUBLIC_URL` (l'indirizzo Vercel), `OPENAI_API_KEY`, `CRON_SECRET`.
+3. Per promemoria, sincronizzazioni e compiti in background, fai chiamare `GET /api/cron` ogni 5 minuti con l'intestazione `Authorization: Bearer <CRON_SECRET>`: con Vercel Cron (piano Pro) o con un servizio esterno.
+
+Limiti da conoscere:
+- **Database:** su Vercel solo `/tmp` è scrivibile, e non è persistente. Senza un database esterno utenti e dati si perdono e ogni istanza ha i suoi. Va bene per una demo, non per i clienti.
+- **Telefonate:** una funzione Vercel dura al massimo 300 s sul piano Hobby (800 s sul Pro), quindi le chiamate lunghe possono interrompersi.

@@ -11,6 +11,8 @@ import { authRoutes } from './routes/auth.js';
 import { userRoutes } from './routes/user.js';
 import { adminRoutes } from './routes/admin.js';
 import { webhookRoutes } from './routes/webhooks.js';
+import { config } from './config.js';
+import { runScheduledOnce } from './services/scheduler.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -32,6 +34,10 @@ export async function buildApp(db: DB) {
   await app.register(rateLimit, { global: false });
   const auth = makeAuth(db);
   app.get('/api/health', async () => ({ ok: true }));
+  app.get('/api/cron', async (req, reply) => {
+    if (!config.cronSecret || req.headers.authorization !== `Bearer ${config.cronSecret}`) return reply.code(401).send({ error: 'Non autorizzato' });
+    return runScheduledOnce(db);
+  });
   await app.register(authRoutes(db), { prefix: '/api/auth' });
   await app.register(userRoutes(db, auth), { prefix: '/api' });
   await app.register(adminRoutes(db, auth), { prefix: '/api/admin' });

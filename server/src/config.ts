@@ -4,7 +4,9 @@ const env = process.env;
 
 export const config = {
   port: Number(env.PORT ?? 8787),
-  dbPath: env.DATABASE_PATH ?? 'david.db',
+  // Su Vercel solo /tmp è scrivibile (e non persistente): per i dati reali serve un database esterno.
+  dbPath: env.DATABASE_PATH ?? (env.VERCEL ? '/tmp/david.db' : 'david.db'),
+  cronSecret: env.CRON_SECRET ?? '',
   appSecret: env.APP_SECRET ?? randomBytes(32).toString('hex'),
   publicUrl: env.PUBLIC_URL ?? 'http://localhost:5173',
   adminEmail: env.ADMIN_EMAIL ?? 'admin@david.local',
