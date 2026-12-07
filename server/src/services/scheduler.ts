@@ -1,3 +1,5 @@
+import { syncAllCalendars } from './google.js';
+import { syncAllMailboxes } from './mailbox.js';
 import type { DB } from '../db.js';
 import { formatLocal, listAppointments, type Appointment } from './agenda.js';
 import { expireSubscriptions } from './billing.js';
@@ -77,4 +79,6 @@ export function startScheduler(db: DB) {
   setInterval(safe(() => tickBriefings(db)), 60000);
   setInterval(safe(async () => expireSubscriptions(db)), 300000);
   setInterval(safe(() => tickTasks(db)), 4000);
+  setInterval(safe(() => syncAllCalendars(db)), 5 * 60000);
+  setInterval(safe(() => syncAllMailboxes(db)), 5 * 60000);
 }

@@ -78,6 +78,28 @@ CREATE TABLE IF NOT EXISTS messages (
   status TEXT NOT NULL DEFAULT 'sent',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS emails (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  folder TEXT NOT NULL,
+  uid INTEGER,
+  message_id TEXT NOT NULL,
+  in_reply_to TEXT,
+  from_name TEXT,
+  from_addr TEXT,
+  to_addr TEXT,
+  cc TEXT,
+  subject TEXT,
+  date TEXT NOT NULL,
+  snippet TEXT,
+  body_text TEXT,
+  body_html TEXT,
+  attachments TEXT,
+  seen INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (user_id, folder, message_id)
+);
+CREATE INDEX IF NOT EXISTS emails_user_date ON emails (user_id, folder, date);
 CREATE TABLE IF NOT EXISTS calls (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -127,12 +149,27 @@ export function openDb(path = config.dbPath): DB {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.exec(schema);
+  migrate(db);
   const insertPlan = db.prepare(
     'INSERT OR IGNORE INTO plans (id, name, price_cents, minutes, ai_credits, description) VALUES (@id, @name, @price_cents, @minutes, @ai_credits, @description)',
   );
   for (const p of DEFAULT_PLANS) insertPlan.run(p);
   seedAdmin(db);
   return db;
+}
+
+/** Colonne aggiunte dopo la prima versione: le crea sui database esistenti. */
+function migrate(db: DB) {
+  const add = (table: string, column: string, def: string) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
+  };
+  add('appointments', 'location', 'TEXT');
+  add('appointments', 'all_day', 'INTEGER NOT NULL DEFAULT 0');
+  add('appointments', 'color', 'TEXT');
+  add('appointments', 'google_event_id', 'TEXT');
+  add('appointments', 'updated_at', 'TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS appointments_google ON appointments (user_id, google_event_id) WHERE google_event_id IS NOT NULL');
 }
 
 function seedAdmin(db: DB) {

@@ -1,156 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import HoloAvatar, { type AvatarControls, type AvatarState } from '../avatar/HoloAvatar';
-import PortraitAvatar from '../avatar/PortraitAvatar';
-import { RealtimeVoice, type VoiceStatus } from '../voice/realtime';
-import { WakeWord, wakeWordSupported } from '../voice/wakeword';
+import { useCallback, useEffect, useState } from 'react';
+import { useAssistant, type Panel } from '../assistant/AssistantContext';
 import { useAuth } from '../lib/auth';
 import { api, dt } from '../lib/api';
-
-type Panel = 'nessuno' | 'agenda' | 'messaggi' | 'compiti';
-interface Line {
-  id: number;
-  role: 'user' | 'assistant';
-  text: string;
-}
-
-/** Dove si sposta l'avatar e dove guarda quando si apre un pannello. */
-const LAYOUT: Record<Panel, { cls: string; look: { x: number; y: number } }> = {
-  nessuno: { cls: 'pos-center', look: { x: 0, y: 0 } },
-  agenda: { cls: 'pos-left', look: { x: 0.8, y: -0.1 } },
-  messaggi: { cls: 'pos-right', look: { x: -0.8, y: -0.1 } },
-  compiti: { cls: 'pos-top', look: { x: 0, y: -0.6 } },
-};
-
-const STATUS_TEXT: Record<VoiceStatus, string> = {
-  off: '',
-  connecting: 'Mi collego…',
-  ready: 'Ti ascolto',
-  listening: 'Ti ascolto…',
-  thinking: 'Ci penso…',
-  speaking: '',
-};
+import { Link } from 'react-router-dom';
 
 export default function Assistant() {
-  const { me, refresh } = useAuth();
+  const { me } = useAuth();
   const name = me!.profile.assistantName;
-  const wake = me!.profile.wakeWord || 'david';
-  const [panel, setPanel] = useState<Panel>('nessuno');
-  const [status, setStatus] = useState<VoiceStatus>('off');
-  const [lines, setLines] = useState<Line[]>([]);
-  const [error, setError] = useState('');
-  const [wakeOn, setWakeOn] = useState(() => localStorage.getItem('david_wake') !== 'off');
+  const a = useAssistant();
   const [text, setText] = useState('');
-  const [reload, setReload] = useState(0);
-  const [avatarOk, setAvatarOk] = useState(true);
-  const controls = useRef<AvatarControls>({ state: 'sleeping', look: { x: 0, y: 0 }, smile: 0, lipsync: null });
-  const mouse = useRef({ x: 0, y: 0, at: 0 });
-  const lineId = useRef(0);
+  const { panel, setPanel, status, reload } = a;
 
-  const voice = useMemo(
-    () =>
-      new RealtimeVoice({
-        status: setStatus,
-        transcript: (role, t, final) =>
-          setLines((ls) => {
-            const last = ls[ls.length - 1];
-            if (last && last.role === role && role === 'assistant' && (!final || last.text.length <= t.length) && last.id === lineId.current)
-              return [...ls.slice(0, -1), { ...last, text: t }];
-            lineId.current++;
-            return [...ls.slice(-7), { id: lineId.current, role, text: t }];
-          }),
-        panel: (p) => setPanel((['agenda', 'messaggi', 'compiti'].includes(p) ? p : 'nessuno') as Panel),
-        toolDone: () => setReload((r) => r + 1),
-        error: setError,
-        minutes: () => void refresh(),
-      }),
-    [refresh],
-  );
-
-  useEffect(() => () => voice.disconnect(), [voice]);
-
-  const start = useCallback(
-    (first?: string) => {
-      setError('');
-      controls.current.smile = 0.6;
-      setTimeout(() => (controls.current.smile = 0), 1500);
-      void voice.connect(first || undefined);
-    },
-    [voice],
-  );
-
-  // Parola di attivazione: attiva solo quando la voce è spenta (così non si sovrappone al microfono della conversazione).
-  useEffect(() => {
-    localStorage.setItem('david_wake', wakeOn ? 'on' : 'off');
-    if (!wakeOn || status !== 'off') return;
-    const w = new WakeWord(wake, (rest) => start(rest));
-    w.start();
-    return () => w.stop();
-  }, [wakeOn, status, wake, start]);
-
-  // Stato e sguardo dell'avatar
-  useEffect(() => {
-    const map: Record<VoiceStatus, AvatarState> = {
-      off: 'idle',
-      connecting: 'thinking',
-      ready: 'listening',
-      listening: 'listening',
-      thinking: 'thinking',
-      speaking: 'speaking',
-    };
-    controls.current.state = map[status];
-    controls.current.lipsync = voice.lipsync;
-  }, [status, voice]);
-
-  useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      mouse.current = { x: (e.clientX / innerWidth) * 2 - 1, y: -((e.clientY / innerHeight) * 2 - 1), at: Date.now() };
-    };
-    addEventListener('pointermove', onMove);
-    const id = setInterval(() => {
-      const base = LAYOUT[panel].look;
-      const recent = Date.now() - mouse.current.at < 3000 && panel === 'nessuno';
-      controls.current.look = recent ? { x: mouse.current.x * 0.6, y: mouse.current.y * 0.5 } : base;
-      controls.current.lipsync = voice.lipsync;
-    }, 100);
-    return () => {
-      removeEventListener('pointermove', onMove);
-      clearInterval(id);
-    };
-  }, [panel, voice]);
-
-  const talk = () => (voice.connected ? (status === 'speaking' ? voice.interrupt() : voice.disconnect()) : start());
   const sendText = (e: React.FormEvent) => {
     e.preventDefault();
     if (!text.trim()) return;
-    if (voice.connected) voice.sendText(text.trim());
-    else start(text.trim());
+    a.send(text.trim());
     setText('');
   };
-
-  const hint =
-    status === 'off'
-      ? wakeOn && wakeWordSupported
-        ? `Di’ «${wake.charAt(0).toUpperCase() + wake.slice(1)}» oppure premi Parla`
-        : 'Premi Parla'
-      : STATUS_TEXT[status];
 
   return (
     <div className={`stage panel-${panel}`}>
       <div className="stage-grid" />
-      <div className={`holo ${LAYOUT[panel].cls} holo-${status}`}>
-        {!avatarOk ? (
-          <div className="holo-fallback" />
-        ) : me!.profile.avatarStyle === '3d' ? (
-          <HoloAvatar controls={controls} modelUrl={me!.profile.avatarUrl} onLoaded={setAvatarOk} />
-        ) : (
-          <PortraitAvatar controls={controls} onLoaded={setAvatarOk} />
-        )}
-        <div className="holo-scan" />
-        <div className="holo-base" />
-      </div>
 
       <div className="transcript">
-        {lines.map((l) => (
+        {a.lines.map((l) => (
           <div key={l.id} className={`bubble bubble-${l.role}`}>
             {l.text}
           </div>
@@ -165,15 +38,15 @@ export default function Assistant() {
             </button>
           ))}
           <label className="chip">
-            <input type="checkbox" checked={wakeOn} onChange={(e) => setWakeOn(e.target.checked)} disabled={!wakeWordSupported} /> «{wake}»
+            <input type="checkbox" checked={a.wakeOn} onChange={(e) => a.setWakeOn(e.target.checked)} /> «{a.wake}»
           </label>
         </div>
-        <button className={`talk talk-${status}`} onClick={talk} aria-label="Parla">
+        <button className={`talk talk-${status}`} onClick={a.talk} aria-label="Parla">
           <span className="talk-ring" />
           {status === 'off' ? 'Parla' : status === 'speaking' ? 'Interrompi' : 'Chiudi'}
         </button>
-        <div className="hint">{hint}</div>
-        {error && <div className="alert">{error}</div>}
+        <div className="hint">{a.hint}</div>
+        {a.error && <div className="alert">{a.error}</div>}
         <form className="textbar" onSubmit={sendText}>
           <input value={text} onChange={(e) => setText(e.target.value)} placeholder={`Scrivi a ${name}…`} />
           <button className="btn">Invia</button>
@@ -225,7 +98,9 @@ function AgendaPanel({ reload }: { reload: number }) {
   };
   return (
     <>
-      <h2>Agenda</h2>
+      <h2>
+        Agenda <Link to="/agenda" className="muted">· apri calendario</Link>
+      </h2>
       <ul className="list">
         {rows.map((a) => (
           <li key={a.id}>

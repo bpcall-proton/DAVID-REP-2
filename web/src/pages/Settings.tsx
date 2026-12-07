@@ -56,6 +56,16 @@ const GROUPS: Array<{ title: string; hint?: string; fields: Field[] }> = [
     ],
   },
   {
+    title: 'Email in arrivo (IMAP)',
+    hint: 'Per la pagina Mail. Se lasci vuoto usa utente e password SMTP con il server imap. dello stesso dominio. Gmail: imap.gmail.com, porta 993, password per le app.',
+    fields: [
+      ['integrations', 'imapHost', 'Server IMAP (es. imap.gmail.com)'],
+      ['integrations', 'imapPort', 'Porta', 'number'],
+      ['integrations', 'imapUser', 'Utente'],
+      ['integrations', 'imapPass', 'Password', 'password'],
+    ],
+  },
+  {
     title: 'WhatsApp Business (API ufficiale Meta)',
     hint: 'Webhook da impostare su Meta: /api/webhooks/whatsapp',
     fields: [

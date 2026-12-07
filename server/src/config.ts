@@ -18,6 +18,10 @@ export const config = {
   stripeKey: env.STRIPE_SECRET_KEY ?? '',
   stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? '',
   demoPayments: (env.DEMO_PAYMENTS ?? (env.STRIPE_SECRET_KEY ? 'false' : 'true')) === 'true',
+  google: {
+    clientId: env.GOOGLE_CLIENT_ID ?? '',
+    clientSecret: env.GOOGLE_CLIENT_SECRET ?? '',
+  },
   smtp: {
     host: env.SMTP_HOST ?? '',
     port: Number(env.SMTP_PORT ?? 587),

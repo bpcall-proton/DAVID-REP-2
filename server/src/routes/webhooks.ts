@@ -7,6 +7,7 @@ import { activatePlan, applyPack } from '../services/billing.js';
 import { handleIncomingCall } from '../services/phone.js';
 import { openaiFor } from '../services/openai.js';
 import { allUserSettings } from '../services/settings.js';
+import { handleCallback } from '../services/google.js';
 import { runTextAgent } from '../services/textAgent.js';
 import { sendWhatsapp } from '../services/whatsapp.js';
 
@@ -48,6 +49,19 @@ export const webhookRoutes =
       return { ok: true };
     });
 
+    // Ritorno dall'autorizzazione Google Calendar (redirect URI: <PUBLIC_URL>/api/webhooks/google-callback)
+    app.get('/google-callback', async (req, reply) => {
+      const q = req.query as { code?: string; state?: string; error?: string };
+      if (q.error || !q.code || !q.state) return reply.redirect('/agenda?google=annullato');
+      try {
+        await handleCallback(db, q.code, q.state);
+        return reply.redirect('/agenda?google=ok');
+      } catch (e) {
+        req.log.warn(e, 'google oauth');
+        return reply.redirect('/agenda?google=errore');
+      }
+    });
+
     // WhatsApp Business Cloud API
     app.get('/whatsapp', async (req, reply) => {
       const q = req.query as Record<string, string>;
@@ -73,9 +87,11 @@ export const webhookRoutes =
           if (!owner) continue;
           for (const m of v.messages ?? []) {
             const text = m.text?.body ?? `[${m.type}]`;
-            db.prepare("INSERT INTO messages (user_id, channel, direction, counterpart, body, status) VALUES (?, 'whatsapp', 'in', ?, ?, 'received')").run(
+            const name = (v.contacts ?? []).find((c: any) => c.wa_id === m.from)?.profile?.name ?? null;
+            db.prepare("INSERT INTO messages (user_id, channel, direction, counterpart, subject, body, status) VALUES (?, 'whatsapp', 'in', ?, ?, ?, 'received')").run(
               owner.userId,
               m.from,
+              name,
               text,
             );
             if (owner.settings.automations.whatsappAutoReply && m.text?.body) void autoReply(owner.userId, m.from);
