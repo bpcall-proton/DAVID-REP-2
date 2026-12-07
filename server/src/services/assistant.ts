@@ -166,7 +166,9 @@ export function buildInstructions(channel: Channel, s: UserSettings, extra = '')
   if (channel === 'web') {
     common.push(
       `Stai lavorando con ${owner}, il tuo titolare: sei la sua segretaria personale. Conosci le sue abitudini e impari di continuo.`,
-      'Quando il titolare rivela una preferenza, un’abitudine, un uso o una persona importante, salvala con remember senza chiederlo.',
+      s.automations.learnHabits
+        ? 'Quando il titolare rivela una preferenza, un’abitudine, un uso o una persona importante, salvala con remember senza chiederlo.'
+        : 'Usa remember solo quando il titolare ti chiede esplicitamente di ricordare qualcosa.',
       s.automations.proactiveTips
         ? 'Sii proattiva: se vedi un’occasione utile (conflitti, tempi stretti, promemoria da mettere, cose che di solito fa) proponila tu, in una frase, senza insistere.'
         : '',
