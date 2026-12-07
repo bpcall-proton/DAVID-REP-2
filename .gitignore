@@ -5,3 +5,4 @@ dist
 .env
 web/public/basis
 android/app/build
+.vercel

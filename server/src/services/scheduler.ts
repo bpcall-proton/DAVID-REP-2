@@ -73,6 +73,13 @@ async function tickTasks(db: DB) {
   }
 }
 
+/** Un giro di tutti i lavori programmati (usato dal cron su Vercel, dove i processi non restano sempre accesi). */
+export async function runScheduledOnce(db: DB) {
+  const jobs = [tickReminders(db), tickBriefings(db), Promise.resolve(expireSubscriptions(db)), tickTasks(db), syncAllCalendars(db), syncAllMailboxes(db)];
+  const results = await Promise.allSettled(jobs);
+  return { ok: true, errori: results.filter((r) => r.status === 'rejected').length };
+}
+
 export function startScheduler(db: DB) {
   const safe = (f: () => Promise<unknown>) => () => f().catch((e) => console.error('[david] scheduler', e));
   setInterval(safe(() => tickReminders(db)), 60000);
