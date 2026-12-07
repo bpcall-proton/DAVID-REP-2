@@ -8,7 +8,7 @@ process.env.DEMO_PAYMENTS = 'true';
 process.env.GOOGLE_CLIENT_ID = 'gid';
 process.env.GOOGLE_CLIENT_SECRET = 'gsecret';
 
-const { openDb } = await import('../src/db.js');
+const { openDb, renameToSofia } = await import('../src/db.js');
 const { buildApp } = await import('../src/app.js');
 const { activatePlan, applyPack, consumeMinutes, consumeCredits, getSubscription } = await import('../src/services/billing.js');
 const { saveSettings, getSettings, getPublicSettings, MASK } = await import('../src/services/settings.js');
@@ -191,10 +191,15 @@ describe('Sofia: nome e memoria', () => {
   it('chi aveva ancora David passa a Sofia, nome e parola di attivazione', () => {
     const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('sofia@a.it', 'S', 'x')").run().lastInsertRowid);
     db.prepare('INSERT INTO settings (user_id, data) VALUES (?, ?)').run(u, JSON.stringify({ profile: { assistantName: 'David', wakeWord: 'david' } }));
+    renameToSofia(db);
     const s = getSettings(db, u);
     expect(s.profile.assistantName).toBe('Sofia');
     expect(s.profile.wakeWord).toBe('sofia');
     expect(buildInstructions('web', s)).toContain('sei una donna');
+    saveSettings(db, u, { profile: { wakeWord: 'david' } });
+    expect(getSettings(db, u).profile.wakeWord).toBe('david');
+    s.automations.learnHabits = false;
+    expect(buildInstructions('web', s)).not.toContain('senza chiederlo');
   });
 
   it('impara senza duplicati e usa la memoria solo nella conversazione personale', () => {
@@ -210,6 +215,7 @@ describe('Sofia: nome e memoria', () => {
     for (const l of learned) expect(addMemory(db, u, l.content, l.kind, 'automatica')).toBe(true);
     expect(addMemory(db, u, 'il titolare preferisce appuntamenti al mattino')).toBe(false);
     expect(isDuplicate('Il figlio si chiama Marco', ['Il titolare preferisce il caffè amaro'])).toBe(false);
+    expect(isDuplicate('Il titolare preferisce il caffè amaro con latte di soia la mattina', ['Il titolare preferisce il caffè amaro'])).toBe(false);
     const k = ownerKnowledge(db, u);
     expect(k).toContain('[preferenza] Il titolare preferisce gli appuntamenti al mattino');
     expect(k).toContain('Bloccare la pausa pranzo');

@@ -172,6 +172,20 @@ function migrate(db: DB) {
   add('memories', 'kind', "TEXT NOT NULL DEFAULT 'nota'");
   add('memories', 'source', "TEXT NOT NULL DEFAULT 'conversazione'");
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS appointments_google ON appointments (user_id, google_event_id) WHERE google_event_id IS NOT NULL');
+  if ((db.pragma('user_version', { simple: true }) as number) < 1) {
+    renameToSofia(db);
+    db.pragma('user_version = 1');
+  }
+}
+
+/** Una sola volta: l'assistente si chiamava David come il programma, chi non l'aveva rinominata passa a Sofia. */
+export function renameToSofia(db: DB) {
+  db.exec(`
+    UPDATE settings SET data = json_set(data, '$.profile.assistantName', 'Sofia') WHERE json_extract(data, '$.profile.assistantName') = 'David';
+    UPDATE settings SET data = json_set(data, '$.profile.wakeWord', 'sofia') WHERE lower(json_extract(data, '$.profile.wakeWord')) = 'david';
+    UPDATE settings SET data = json_set(data, '$.profile.phoneGreeting', 'Buongiorno, sono Sofia, l’assistente virtuale. Come posso aiutarla?')
+      WHERE json_extract(data, '$.profile.phoneGreeting') = 'Buongiorno, sono l’assistente virtuale. Come posso aiutarla?';
+  `);
 }
 
 function seedAdmin(db: DB) {

@@ -168,16 +168,7 @@ function setPath(o: Obj, path: string, value: unknown) {
 
 function readRaw(db: DB, userId: number): UserSettings {
   const row = db.prepare('SELECT data FROM settings WHERE user_id = ?').get(userId) as { data: string } | undefined;
-  return renameAssistant(merge(defaultSettings(), row ? JSON.parse(row.data) : {}));
-}
-
-/** L'assistente si chiamava David come il programma: chi non l'aveva rinominato passa a Sofia. */
-function renameAssistant(s: UserSettings): UserSettings {
-  const p = s.profile;
-  if (p.assistantName === 'David') p.assistantName = 'Sofia';
-  if (p.wakeWord.toLowerCase() === 'david') p.wakeWord = 'sofia';
-  if (p.phoneGreeting === 'Buongiorno, sono l’assistente virtuale. Come posso aiutarla?') p.phoneGreeting = defaultSettings().profile.phoneGreeting;
-  return s;
+  return merge(defaultSettings(), row ? JSON.parse(row.data) : {});
 }
 
 export function getSettings(db: DB, userId: number): UserSettings {
