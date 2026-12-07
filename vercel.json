@@ -17,7 +17,7 @@
       "root": "server/",
       "framework": "fastify",
       "buildCommand": "npm run build",
-      "entrypoint": "dist/index.js"
+      "entrypoint": "src/index.ts"
     }
   },
   "rewrites": [

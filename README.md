@@ -84,7 +84,7 @@ Al primo avvio le app chiedono l'indirizzo del server David (es. `https://david.
 
 `vercel.json` definisce due servizi nello stesso progetto:
 - `web` (Vite, cartella `web/`) per tutte le pagine;
-- `api` (Fastify, cartella `server/`, avviato da `dist/index.js`) per tutto ciò che inizia con `/api`.
+- `api` (Fastify, cartella `server/`, avviato da `src/index.ts`) per tutto ciò che inizia con `/api`.
 
 Frontend e backend sono sullo stesso dominio, quindi non serve `VITE_API_URL`.
 
