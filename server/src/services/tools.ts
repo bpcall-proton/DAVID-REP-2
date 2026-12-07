@@ -9,6 +9,7 @@ import { openaiFor } from './openai.js';
 import { afterChange, afterDelete } from './google.js';
 import { startOutboundCall } from './phone.js';
 import type { Channel } from './assistant.js';
+import { MEMORY_KINDS, addMemory } from './memory.js';
 
 type Args = Record<string, any>;
 
@@ -86,8 +87,8 @@ export async function runTool(db: DB, userId: number, name: string, args: Args, 
         return { error: (e as Error).message };
       }
     case 'remember':
-      db.prepare('INSERT INTO memories (user_id, content) VALUES (?, ?)').run(userId, String(args.content));
-      return { ok: true };
+      if (channel !== 'web') return { error: 'La memoria del titolare si aggiorna solo nelle conversazioni con lui.' };
+      return { ok: true, nuovo: addMemory(db, userId, String(args.content), MEMORY_KINDS.includes(args.kind) ? args.kind : 'nota') };
     case 'recall': {
       const words = String(args.query ?? '')
         .toLowerCase()

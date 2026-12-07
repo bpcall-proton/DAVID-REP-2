@@ -93,12 +93,15 @@ const GROUPS: Array<{ title: string; hint?: string; fields: Field[] }> = [
       ['automations', 'dailyBriefing', 'Riepilogo della giornata alle 8 via email', 'bool'],
       ['automations', 'whatsappAutoReply', 'Risposta automatica ai messaggi WhatsApp', 'bool'],
       ['automations', 'callSummaryEmail', 'Riassunto di ogni telefonata via email', 'bool'],
+      ['automations', 'learnHabits', 'Impara preferenze e abitudini dalle conversazioni con te (mai dalle telefonate)', 'bool'],
+      ['automations', 'proactiveTips', 'Dammi consigli di sua iniziativa', 'bool'],
+      ['automations', 'driveAutoBackup', 'Backup automatico giornaliero su Google Drive', 'bool'],
     ],
   },
 ];
 
 export default function Settings() {
-  const { refresh } = useAuth();
+  const { refresh, me } = useAuth();
   const [s, setS] = useState<S | null>(null);
   const [msg, setMsg] = useState('');
   const [calls, setCalls] = useState<any[]>([]);
@@ -177,6 +180,8 @@ export default function Settings() {
         </div>
       </form>
 
+      <DriveBackup />
+
       <section className="card">
         <h2>Telefonate recenti</h2>
         <ul className="list">
@@ -194,10 +199,16 @@ export default function Settings() {
       </section>
 
       <section className="card">
-        <h2>Memoria di David</h2>
+        <h2>Memoria di {me?.profile.assistantName || 'Sofia'}</h2>
+        <p className="muted">Ciò che ha imparato su di te dalle vostre conversazioni. Puoi cancellare ogni voce.</p>
         <ul className="list">
           {memories.map((m) => (
-            <li key={m.id}>{m.content}</li>
+            <li key={m.id}>
+              <span className="tag">{m.kind ?? 'nota'}</span> {m.content} {m.source === 'automatica' && <span className="muted">· imparato da sola</span>}{' '}
+              <button className="btn-ghost" onClick={() => api(`/memories/${m.id}`, { method: 'DELETE' }).then(() => setMemories((ms) => ms.filter((x) => x.id !== m.id)))}>
+                ✕
+              </button>
+            </li>
           ))}
           {!memories.length && <li className="muted">Nessun ricordo salvato.</li>}
         </ul>
@@ -208,5 +219,104 @@ export default function Settings() {
         )}
       </section>
     </div>
+  );
+}
+
+type DriveStatus = { available: boolean; connected: boolean; email: string; lastBackup: string; auto: boolean };
+type BackupFile = { id: string; name: string; createdTime: string; size?: string };
+
+function DriveBackup() {
+  const [st, setSt] = useState<DriveStatus | null>(null);
+  const [files, setFiles] = useState<BackupFile[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(() => {
+    const esito = new URLSearchParams(location.search).get('drive');
+    return esito === 'ok' ? 'Google Drive collegato.' : esito === 'errore' ? 'Collegamento a Google Drive non riuscito.' : '';
+  });
+
+  const load = async () => {
+    const s = await api<DriveStatus>('/drive/status');
+    setSt(s);
+    if (s.connected) setFiles(await api<BackupFile[]>('/drive/backups').catch(() => []));
+  };
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const run = async (f: () => Promise<string>) => {
+    setBusy(true);
+    setMsg('');
+    try {
+      setMsg(await f());
+      await load();
+    } catch (e) {
+      setMsg((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const connect = () => run(async () => {
+    location.href = (await api<{ url: string }>('/drive/connect', { method: 'POST' })).url;
+    return 'Apro Google…';
+  });
+  const backup = () => run(async () => {
+    await api('/drive/backup', { method: 'POST' });
+    return 'Backup salvato su Google Drive.';
+  });
+  const restore = (f: BackupFile) =>
+    confirm(`Ripristinare il backup del ${dt(f.createdTime)}? Appuntamenti, memoria, telefonate, messaggi e compiti attuali verranno sostituiti.`) &&
+    run(async () => {
+      const r = await api<Record<string, number>>('/drive/restore', { method: 'POST', body: { fileId: f.id } });
+      return `Ripristinati ${r.appointments} appuntamenti, ${r.memories} ricordi, ${r.calls} telefonate, ${r.messages} messaggi.`;
+    });
+  const disconnect = () => confirm('Scollegare Google Drive? I backup già salvati restano nel tuo Drive.') && run(async () => {
+    await api('/drive', { method: 'DELETE' });
+    setFiles([]);
+    return 'Google Drive scollegato.';
+  });
+
+  if (!st) return null;
+  return (
+    <section className="card">
+      <h2>Google Drive (backup)</h2>
+      <p className="muted">
+        I tuoi dati personali (appuntamenti, memoria, telefonate, messaggi WhatsApp, compiti) vengono salvati nella cartella «David - Backup» del tuo Google Drive.
+        David vede solo i file che crea lui. Vengono tenuti gli ultimi 14 backup.
+      </p>
+      {!st.available && <p className="muted">Non ancora attivo sulla piattaforma: l’amministratore deve impostare GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET.</p>}
+      {st.available && !st.connected && (
+        <button className="btn" disabled={busy} onClick={connect}>
+          Collega Google Drive
+        </button>
+      )}
+      {st.connected && (
+        <>
+          <p>
+            Collegato a <b>{st.email || 'Google Drive'}</b> · ultimo backup: {st.lastBackup ? dt(st.lastBackup) : 'mai'}
+            {!st.auto && <span className="muted"> · backup automatico spento</span>}
+          </p>
+          <div className="row">
+            <button className="btn" disabled={busy} onClick={backup}>
+              Backup ora
+            </button>
+            <button className="btn-ghost" disabled={busy} onClick={disconnect}>
+              Scollega
+            </button>
+          </div>
+          <ul className="list">
+            {files.map((f) => (
+              <li key={f.id}>
+                {dt(f.createdTime)} <span className="muted">· {f.size ? `${Math.max(1, Math.round(Number(f.size) / 1024))} KB` : ''}</span>{' '}
+                <button className="btn-ghost" disabled={busy} onClick={() => restore(f)}>
+                  Ripristina
+                </button>
+              </li>
+            ))}
+            {!files.length && <li className="muted">Nessun backup ancora.</li>}
+          </ul>
+        </>
+      )}
+      {msg && <p>{msg}</p>}
+    </section>
   );
 }

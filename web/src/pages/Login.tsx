@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { api } from '../lib/api';
+import { api, getServerUrl, isNative, setServerUrl } from '../lib/api';
 import { useAuth } from '../lib/auth';
 
 export default function Login() {
   const { login } = useAuth();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [form, setForm] = useState({ name: '', email: '', password: '' });
+  const [server, setServer] = useState(getServerUrl());
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -14,6 +15,10 @@ export default function Login() {
     setError('');
     setBusy(true);
     try {
+      if (isNative) {
+        if (!/^https?:\/\/\S+$/.test(server.trim())) throw new Error('Inserisci l\'indirizzo del server di David (es. https://david.tuodominio.it)');
+        setServerUrl(server);
+      }
       const r = await api<{ token: string }>(`/auth/${mode}`, { body: form });
       await login(r.token);
     } catch (err) {
@@ -31,6 +36,12 @@ export default function Login() {
           <span className="brand-dot" /> David
         </h1>
         <p className="muted">Il tuo assistente personale e segretaria telefonica con intelligenza artificiale.</p>
+        {isNative && (
+          <label>
+            Indirizzo server David
+            <input type="url" value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://david.tuodominio.it" required />
+          </label>
+        )}
         {mode === 'register' && (
           <label>
             Nome

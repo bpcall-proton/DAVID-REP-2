@@ -91,8 +91,9 @@ const ALL_TOOLS: Array<ToolDef & { channels: Channel[]; pro?: boolean }> = [
   {
     type: 'function',
     name: 'remember',
-    description: 'Memorizza un’informazione utile sul titolare o sui suoi contatti (preferenze, abitudini).',
-    parameters: obj({ content: str('Cosa ricordare') }, ['content']),
+    description:
+      'Memorizza un’informazione stabile sul titolare o sui suoi contatti (preferenze, abitudini, usi, persone importanti). Usalo di tua iniziativa, senza chiedere, ogni volta che li scopri.',
+    parameters: obj({ content: str('Cosa ricordare, breve, in terza persona'), kind: { type: 'string', enum: ['preferenza', 'abitudine', 'contatto', 'nota'] } }, ['content']),
     channels: ['web'],
   },
   {
@@ -155,7 +156,7 @@ export function buildInstructions(channel: Channel, s: UserSettings, extra = '')
   const p = s.profile;
   const owner = p.ownerName || 'il titolare';
   const common = [
-    `Ti chiami ${p.assistantName}. Lingua: ${p.language === 'it' ? 'italiano' : p.language}.`,
+    `Ti chiami ${p.assistantName} e sei una donna: parla sempre al femminile (es. "sono pronta", "l'ho segnata"). Lingua: ${p.language === 'it' ? 'italiano' : p.language}.`,
     `Adesso è ${nowIn(p.timezone)} (fuso ${p.timezone}). Usa sempre date ISO 8601 con questo fuso negli strumenti.`,
     `Orario di lavoro: ${p.workStart}-${p.workEnd}. Personalità: ${p.personality}`,
     'Parla in modo naturale e breve: frasi corte, niente elenchi lunghi a voce.',
@@ -164,7 +165,13 @@ export function buildInstructions(channel: Channel, s: UserSettings, extra = '')
   ];
   if (channel === 'web') {
     common.push(
-      `Stai lavorando con ${owner}, il tuo titolare: sei il suo assistente personale.`,
+      `Stai lavorando con ${owner}, il tuo titolare: sei la sua segretaria personale. Conosci le sue abitudini e impari di continuo.`,
+      s.automations.learnHabits
+        ? 'Quando il titolare rivela una preferenza, un’abitudine, un uso o una persona importante, salvala con remember senza chiederlo.'
+        : 'Usa remember solo quando il titolare ti chiede esplicitamente di ricordare qualcosa.',
+      s.automations.proactiveTips
+        ? 'Sii proattiva: se vedi un’occasione utile (conflitti, tempi stretti, promemoria da mettere, cose che di solito fa) proponila tu, in una frase, senza insistere.'
+        : '',
       'Quando mostri agenda, messaggi o compiti apri il pannello giusto con open_panel.',
       s.profile.confirmBeforeSend
         ? 'Prima di inviare email, WhatsApp o fare telefonate, riassumi il contenuto e chiedi conferma esplicita.'

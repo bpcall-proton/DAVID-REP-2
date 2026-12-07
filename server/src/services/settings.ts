@@ -45,6 +45,10 @@ export interface UserSettings {
     googleRefreshToken: string;
     googleCalendarId: string;
     googleLastSync: string;
+    driveEmail: string;
+    driveRefreshToken: string;
+    driveFolderId: string;
+    driveLastBackup: string;
     mailLastSync: string;
     whatsappPhoneNumberId: string;
     whatsappToken: string;
@@ -61,6 +65,9 @@ export interface UserSettings {
     dailyBriefing: boolean;
     whatsappAutoReply: boolean;
     callSummaryEmail: boolean;
+    learnHabits: boolean;
+    proactiveTips: boolean;
+    driveAutoBackup: boolean;
   };
 }
 
@@ -70,6 +77,7 @@ export const SECRET_FIELDS = [
   'integrations.smtpPass',
   'integrations.imapPass',
   'integrations.googleRefreshToken',
+  'integrations.driveRefreshToken',
   'integrations.whatsappToken',
   'integrations.twilioAuthToken',
 ] as const;
@@ -78,14 +86,14 @@ export const MASK = '••••••••';
 
 export const defaultSettings = (): UserSettings => ({
   profile: {
-    assistantName: 'David',
-    wakeWord: 'david',
+    assistantName: 'Sofia',
+    wakeWord: 'sofia',
     ownerName: '',
     ownerPhone: '',
     language: 'it',
     timezone: 'Europe/Rome',
     personality: 'Cordiale, professionale, sintetica. Dai del lei ai clienti e del tu al titolare.',
-    phoneGreeting: 'Buongiorno, sono l’assistente virtuale. Come posso aiutarla?',
+    phoneGreeting: 'Buongiorno, sono Sofia, l’assistente virtuale. Come posso aiutarla?',
     workStart: '09:00',
     workEnd: '18:00',
     vipContacts: [],
@@ -118,6 +126,10 @@ export const defaultSettings = (): UserSettings => ({
     googleRefreshToken: '',
     googleCalendarId: 'primary',
     googleLastSync: '',
+    driveEmail: '',
+    driveRefreshToken: '',
+    driveFolderId: '',
+    driveLastBackup: '',
     mailLastSync: '',
     whatsappPhoneNumberId: '',
     whatsappToken: '',
@@ -134,6 +146,9 @@ export const defaultSettings = (): UserSettings => ({
     dailyBriefing: false,
     whatsappAutoReply: false,
     callSummaryEmail: true,
+    learnHabits: true,
+    proactiveTips: true,
+    driveAutoBackup: true,
   },
 });
 

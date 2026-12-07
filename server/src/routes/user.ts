@@ -7,12 +7,14 @@ import { config } from '../config.js';
 import { buildInstructions, toolsFor } from '../services/assistant.js';
 import { cancelAppointment, createAppointment, listAppointments, updateAppointment } from '../services/agenda.js';
 import { afterChange, afterDelete, authUrl, disconnectGoogle, googleAvailable, syncCalendar } from '../services/google.js';
+import { backupNow, disconnectDrive, listBackups, restoreBackup } from '../services/drive.js';
 import { getEmail, imapConfig, listEmails, markSeen, sendAndStore, syncMailbox, type Folder } from '../services/mailbox.js';
 import { chatMessages, listChats, sendChatMessage, whatsappConfigured } from '../services/whatsapp.js';
 import { PACKS, activatePlan, applyPack, canUseVoice, consumeMinutes, getSubscription, type Plan } from '../services/billing.js';
 import { openaiFor, voiceFor } from '../services/openai.js';
 import { getPublicSettings, getSettings, saveSettings } from '../services/settings.js';
 import { runTool } from '../services/tools.js';
+import { learnFromConversation, ownerKnowledge } from '../services/memory.js';
 
 type Guard = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 
@@ -87,7 +89,7 @@ export const userRoutes =
     app.put('/settings', async (req) => {
       const patch = (req.body ?? {}) as { integrations?: Record<string, unknown> };
       // Campi gestiti solo dal server (collegamento Google, ultime sincronizzazioni)
-      for (const k of ['googleEmail', 'googleRefreshToken', 'googleLastSync', 'mailLastSync']) delete patch.integrations?.[k];
+      for (const k of ['googleEmail', 'googleRefreshToken', 'googleLastSync', 'mailLastSync', 'driveEmail', 'driveRefreshToken', 'driveFolderId', 'driveLastBackup']) delete patch.integrations?.[k];
       const saved = saveSettings(db, uid(req), patch);
       const phone = saved.integrations.sipNumber || saved.integrations.twilioFromNumber;
       if (phone) db.prepare('UPDATE users SET phone_number = ? WHERE id = ?').run(phone, uid(req));
@@ -148,6 +150,28 @@ export const userRoutes =
       return { ok: true };
     });
 
+    // ---- Google Drive (backup dei dati personali) ----
+    const driveError = (reply: FastifyReply, e: unknown) => reply.code(400).send({ error: (e as Error).message });
+    app.get('/drive/status', async (req) => {
+      const s = getSettings(db, uid(req));
+      const i = s.integrations;
+      return { available: googleAvailable(), connected: Boolean(i.driveRefreshToken), email: i.driveEmail, lastBackup: i.driveLastBackup, auto: s.automations.driveAutoBackup };
+    });
+    app.post('/drive/connect', async (req, reply) => {
+      if (!googleAvailable()) return reply.code(400).send({ error: 'Google Drive non è ancora attivo sulla piattaforma: l’amministratore deve impostare GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET.' });
+      return { url: await authUrl(uid(req), 'drive') };
+    });
+    app.get('/drive/backups', async (req, reply) => listBackups(db, uid(req)).catch((e) => driveError(reply, e)));
+    app.post('/drive/backup', async (req, reply) => backupNow(db, uid(req)).catch((e) => driveError(reply, e)));
+    app.post('/drive/restore', async (req, reply) => {
+      const { fileId } = z.object({ fileId: z.string().min(1) }).parse(req.body);
+      return restoreBackup(db, uid(req), fileId).catch((e) => driveError(reply, e));
+    });
+    app.delete('/drive', async (req) => {
+      disconnectDrive(db, uid(req));
+      return { ok: true };
+    });
+
     // ---- Posta (IMAP + SMTP) ----
     app.get('/mail', async (req) => {
       const q = req.query as { folder?: Folder; q?: string };
@@ -200,6 +224,17 @@ export const userRoutes =
       db.prepare('DELETE FROM memories WHERE user_id = ?').run(uid(req));
       return { ok: true };
     });
+    app.delete('/memories/:id', async (req) => {
+      db.prepare('DELETE FROM memories WHERE id = ? AND user_id = ?').run(Number((req.params as { id: string }).id), uid(req));
+      return { ok: true };
+    });
+    /** Fine conversazione personale: Sofia impara preferenze e abitudini in background. */
+    app.post('/learn', async (req) => {
+      const { transcript } = z.object({ transcript: z.string().max(50000) }).parse(req.body);
+      const userId = uid(req);
+      void learnFromConversation(db, userId, transcript).catch((e) => req.log.warn({ err: e }, 'apprendimento non riuscito'));
+      return { ok: true };
+    });
 
     // ---- Voce in tempo reale (GPT Realtime via WebRTC) ----
     app.post('/realtime/session', async (req, reply) => {
@@ -211,7 +246,7 @@ export const userRoutes =
         session: {
           type: 'realtime',
           model: config.realtimeModel,
-          instructions: buildInstructions('web', s),
+          instructions: buildInstructions('web', s, ownerKnowledge(db, uid(req))),
           audio: {
             input: { transcription: { model: 'gpt-4o-mini-transcribe' }, turn_detection: { type: 'semantic_vad' } },
             output: { voice: voiceFor(s) as any },

@@ -1,6 +1,8 @@
 # David — assistente personale e segretaria telefonica AI
 
-Web app + app Android/iOS (Capacitor) con avatar olografico 3D, parola di attivazione «David» e voce GPT Realtime (OpenAI).
+Il programma si chiama **David**; l'assistente al suo interno è **Sofia** (voce e persona femminile).
+
+Web app + app Android/iOS (Capacitor) con avatar olografico 3D, parola di attivazione «Sofia» e voce GPT Realtime (OpenAI).
 
 ## Avvio rapido
 
@@ -19,7 +21,8 @@ Produzione: `npm run build && npm start` (il server serve anche il frontend da `
 | --- | --- |
 | `server/` | Fastify + SQLite: auth, piani/minuti/crediti, admin, impostazioni cifrate, token Realtime, strumenti AI, telefonia, webhook, scheduler |
 | `web/` | React + Three.js: avatar olografico, voce WebRTC, wake word, Servizio, Impostazioni, Admin |
-| `web/android/` | progetto nativo Capacitor (`npm run cap:sync -w web`, poi Android Studio) |
+| `web/android/` | progetto nativo Capacitor (`npm run cap:sync -w web`, poi `./gradlew assembleDebug` con JDK 21) |
+| `desktop/` | app Windows (Electron): `cd desktop && npm install && npm run dist:win` → `release/David-<versione>-portable.exe` |
 
 ## Voce e velocità
 
@@ -48,7 +51,7 @@ Labiale: [HeadAudio](https://github.com/met4citizen/HeadAudio) (MIT, `web/public
 
 ## Wake word
 
-La versione web usa il riconoscimento vocale del browser (Chrome/Edge/Safari). Per la produzione su app è consigliato Picovoice Porcupine con la parola personalizzata «David» (riconoscimento sul dispositivo).
+La versione web usa il riconoscimento vocale del browser (Chrome/Edge/Safari). Per la produzione su app è consigliato Picovoice Porcupine con la parola personalizzata «Sofia» (riconoscimento sul dispositivo).
 
 ## Test
 
@@ -56,6 +59,26 @@ La versione web usa il riconoscimento vocale del browser (Chrome/Edge/Safari). P
 npm test
 npm run lint
 ```
+
+## Sofia: attivazione, memoria e consigli
+
+- Finché non dici «Sofia» (o premi Parla) non si apre nessuna sessione GPT Realtime: nessun minuto né credito consumato. Dopo 25 secondi di silenzio la sessione si chiude e Sofia torna in attesa della parola.
+- A fine conversazione personale Sofia estrae preferenze, abitudini, usi e persone importanti del titolare e li salva in memoria (Impostazioni → Memoria). Le telefonate con i clienti non vengono mai usate per imparare.
+- La memoria entra nelle istruzioni di ogni nuova conversazione personale, insieme ad al massimo 3 consigli preparati da Sofia (ultimi 7 giorni).
+- Entrambe le funzioni si spengono in Impostazioni → Automazioni.
+
+## Backup su Google Drive del cliente
+
+Ogni cliente collega il suo Google Drive da Impostazioni → Google Drive (backup). David salva nella cartella «David - Backup» un file JSON con appuntamenti, memoria di Sofia, telefonate, messaggi WhatsApp, compiti e impostazioni (senza chiavi né password). Il backup è automatico una volta al giorno (spegnibile in Automazioni) o manuale con «Backup ora»; restano gli ultimi 14 e ognuno si può ripristinare.
+
+- Usa lo stesso client OAuth di Google Calendar: su Google Cloud abilita anche la Google Drive API.
+- Permesso richiesto: `drive.file`, cioè David vede solo i file che crea lui.
+- Account, piani, consumi e pagamenti restano sul server: dopo una perdita del database il cliente si registra di nuovo, ricollega Drive e ripristina.
+
+## App Android e Windows
+
+Al primo avvio le app chiedono l'indirizzo del server David (es. `https://david.tuodominio.it`). Il server deve essere pubblicato su un indirizzo pubblico in HTTPS.
+
 
 ## Pubblicazione su Vercel (multi-service)
 
