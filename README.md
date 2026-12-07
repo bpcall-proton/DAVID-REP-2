@@ -67,6 +67,14 @@ npm run lint
 - La memoria entra nelle istruzioni di ogni nuova conversazione personale, insieme ad al massimo 3 consigli preparati da Sofia (ultimi 7 giorni).
 - Entrambe le funzioni si spengono in Impostazioni → Automazioni.
 
+## Backup su Google Drive del cliente
+
+Ogni cliente collega il suo Google Drive da Impostazioni → Google Drive (backup). David salva nella cartella «David - Backup» un file JSON con appuntamenti, memoria di Sofia, telefonate, messaggi WhatsApp, compiti e impostazioni (senza chiavi né password). Il backup è automatico una volta al giorno (spegnibile in Automazioni) o manuale con «Backup ora»; restano gli ultimi 14 e ognuno si può ripristinare.
+
+- Usa lo stesso client OAuth di Google Calendar: su Google Cloud abilita anche la Google Drive API.
+- Permesso richiesto: `drive.file`, cioè David vede solo i file che crea lui.
+- Account, piani, consumi e pagamenti restano sul server: dopo una perdita del database il cliente si registra di nuovo, ricollega Drive e ripristina.
+
 ## App Android e Windows
 
 Al primo avvio le app chiedono l'indirizzo del server David (es. `https://david.tuodominio.it`). Il server deve essere pubblicato su un indirizzo pubblico in HTTPS.

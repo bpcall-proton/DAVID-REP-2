@@ -11,6 +11,15 @@ import { handleCallback } from '../services/google.js';
 import { runTextAgent } from '../services/textAgent.js';
 import { sendWhatsapp } from '../services/whatsapp.js';
 
+/** Solo per scegliere la pagina di ritorno: la firma dello stato viene verificata in handleCallback. */
+function statePurpose(state?: string) {
+  try {
+    return JSON.parse(Buffer.from(state?.split('.')[1] ?? '', 'base64url').toString()).p === 'drive' ? 'drive' : 'calendar';
+  } catch {
+    return 'calendar';
+  }
+}
+
 export const webhookRoutes =
   (db: DB): FastifyPluginAsync =>
   async (app) => {
@@ -49,16 +58,18 @@ export const webhookRoutes =
       return { ok: true };
     });
 
-    // Ritorno dall'autorizzazione Google Calendar (redirect URI: <PUBLIC_URL>/api/webhooks/google-callback)
+    // Ritorno dall'autorizzazione Google Calendar o Drive (redirect URI: <PUBLIC_URL>/api/webhooks/google-callback)
     app.get('/google-callback', async (req, reply) => {
       const q = req.query as { code?: string; state?: string; error?: string };
-      if (q.error || !q.code || !q.state) return reply.redirect('/agenda?google=annullato');
+      const back = (purpose: string, esito: string) =>
+        reply.redirect(purpose === 'drive' ? `/impostazioni?drive=${esito}` : `/agenda?google=${esito}`);
+      const purpose = statePurpose(q.state);
+      if (q.error || !q.code || !q.state) return back(purpose, 'annullato');
       try {
-        await handleCallback(db, q.code, q.state);
-        return reply.redirect('/agenda?google=ok');
+        return back((await handleCallback(db, q.code, q.state)).purpose, 'ok');
       } catch (e) {
         req.log.warn(e, 'google oauth');
-        return reply.redirect('/agenda?google=errore');
+        return back(purpose, 'errore');
       }
     });
 

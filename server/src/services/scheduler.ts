@@ -1,3 +1,4 @@
+import { tickBackups } from './drive.js';
 import { syncAllCalendars } from './google.js';
 import { syncAllMailboxes } from './mailbox.js';
 import type { DB } from '../db.js';
@@ -75,7 +76,7 @@ async function tickTasks(db: DB) {
 
 /** Un giro di tutti i lavori programmati (usato dal cron su Vercel, dove i processi non restano sempre accesi). */
 export async function runScheduledOnce(db: DB) {
-  const jobs = [tickReminders(db), tickBriefings(db), Promise.resolve(expireSubscriptions(db)), tickTasks(db), syncAllCalendars(db), syncAllMailboxes(db)];
+  const jobs = [tickReminders(db), tickBriefings(db), Promise.resolve(expireSubscriptions(db)), tickTasks(db), syncAllCalendars(db), syncAllMailboxes(db), tickBackups(db)];
   const results = await Promise.allSettled(jobs);
   return { ok: true, errori: results.filter((r) => r.status === 'rejected').length };
 }
@@ -88,4 +89,5 @@ export function startScheduler(db: DB) {
   setInterval(safe(() => tickTasks(db)), 4000);
   setInterval(safe(() => syncAllCalendars(db)), 5 * 60000);
   setInterval(safe(() => syncAllMailboxes(db)), 5 * 60000);
+  setInterval(safe(() => tickBackups(db)), 60 * 60000);
 }

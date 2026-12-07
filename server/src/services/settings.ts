@@ -45,6 +45,10 @@ export interface UserSettings {
     googleRefreshToken: string;
     googleCalendarId: string;
     googleLastSync: string;
+    driveEmail: string;
+    driveRefreshToken: string;
+    driveFolderId: string;
+    driveLastBackup: string;
     mailLastSync: string;
     whatsappPhoneNumberId: string;
     whatsappToken: string;
@@ -63,6 +67,7 @@ export interface UserSettings {
     callSummaryEmail: boolean;
     learnHabits: boolean;
     proactiveTips: boolean;
+    driveAutoBackup: boolean;
   };
 }
 
@@ -72,6 +77,7 @@ export const SECRET_FIELDS = [
   'integrations.smtpPass',
   'integrations.imapPass',
   'integrations.googleRefreshToken',
+  'integrations.driveRefreshToken',
   'integrations.whatsappToken',
   'integrations.twilioAuthToken',
 ] as const;
@@ -120,6 +126,10 @@ export const defaultSettings = (): UserSettings => ({
     googleRefreshToken: '',
     googleCalendarId: 'primary',
     googleLastSync: '',
+    driveEmail: '',
+    driveRefreshToken: '',
+    driveFolderId: '',
+    driveLastBackup: '',
     mailLastSync: '',
     whatsappPhoneNumberId: '',
     whatsappToken: '',
@@ -138,6 +148,7 @@ export const defaultSettings = (): UserSettings => ({
     callSummaryEmail: true,
     learnHabits: true,
     proactiveTips: true,
+    driveAutoBackup: true,
   },
 });
 

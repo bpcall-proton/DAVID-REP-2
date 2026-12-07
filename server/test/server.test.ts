@@ -221,3 +221,53 @@ describe('Sofia: nome e memoria', () => {
     expect(k).toContain('Bloccare la pausa pranzo');
   });
 });
+
+describe('backup su Google Drive', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('esporta e ripristina i dati personali senza segreti', async () => {
+    const { exportUserData, importUserData } = await import('../src/services/drive.js');
+    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('drive1@a.it', 'D', 'x')").run().lastInsertRowid);
+    saveSettings(db, u, { engine: { customLlmApiKey: 'chiave-segreta' }, profile: { ownerName: 'Michele' } });
+    createAppointment(db, u, { title: 'Commercialista', starts_at: '2031-01-10T09:00:00Z' });
+    addMemory(db, u, 'Preferisce gli appuntamenti al mattino', 'preferenza');
+    const backup = exportUserData(db, u);
+    expect(JSON.stringify(backup)).not.toContain('chiave-segreta');
+    expect(backup.tables.appointments[0]).not.toHaveProperty('user_id');
+
+    db.prepare('DELETE FROM appointments WHERE user_id = ?').run(u);
+    db.prepare('DELETE FROM memories WHERE user_id = ?').run(u);
+    saveSettings(db, u, { profile: { ownerName: '' } });
+    const r = importUserData(db, u, JSON.parse(JSON.stringify(backup)));
+    expect(r).toMatchObject({ appointments: 1, memories: 1 });
+    expect(getSettings(db, u).profile.ownerName).toBe('Michele');
+    expect(getSettings(db, u).engine.customLlmApiKey).toBe('chiave-segreta');
+    expect(() => importUserData(db, u, { foo: 1 } as never)).toThrow();
+  });
+
+  it('carica il backup nella cartella David e tiene solo gli ultimi 14', async () => {
+    const { backupNow, KEEP_BACKUPS } = await import('../src/services/drive.js');
+    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('drive2@a.it', 'D', 'x')").run().lastInsertRowid);
+    saveSettings(db, u, { integrations: { driveRefreshToken: 'refresh' } });
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET';
+        calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+        const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200 });
+        if (url.includes('oauth2')) return json({ access_token: 'tok' });
+        if (url.includes('/upload/')) return json({ id: 'b-new', name: 'david-backup.json', createdTime: '2031-01-01T00:00:00Z' });
+        if (method === 'POST') return json({ id: 'folder1' });
+        if (method === 'DELETE') return new Response(null, { status: 204 });
+        return json({ files: Array.from({ length: KEEP_BACKUPS + 2 }, (_, i) => ({ id: `b${i}`, name: `b${i}`, createdTime: '' })) });
+      }),
+    );
+    const f = await backupNow(db, u, new Date('2031-01-01T00:00:00Z'));
+    expect(f.id).toBe('b-new');
+    const upload = calls.find((c) => c.url.includes('/upload/'))!;
+    expect(upload.body).toContain('"parents":["folder1"]');
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.url.split('/').pop())).toEqual(['b14', 'b15']);
+    expect(getSettings(db, u).integrations).toMatchObject({ driveFolderId: 'folder1', driveLastBackup: '2031-01-01T00:00:00.000Z' });
+  });
+});

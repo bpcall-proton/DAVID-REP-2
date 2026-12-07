@@ -7,7 +7,13 @@ import { getSettings, saveSettings, type UserSettings } from './settings.js';
 const AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN = 'https://oauth2.googleapis.com/token';
 const CAL = 'https://www.googleapis.com/calendar/v3';
-const SCOPES = ['openid', 'email', 'https://www.googleapis.com/auth/calendar.events'];
+export type GooglePurpose = 'calendar' | 'drive';
+const SCOPES: Record<GooglePurpose, string[]> = {
+  calendar: ['openid', 'email', 'https://www.googleapis.com/auth/calendar.events'],
+  // drive.file: solo i file creati da David, non il resto del Drive del cliente
+  drive: ['openid', 'email', 'https://www.googleapis.com/auth/drive.file'],
+};
+const STATE: Record<GooglePurpose, string> = { calendar: 'google', drive: 'drive' };
 /** Finestra sincronizzata: 60 giorni indietro, 1 anno avanti. */
 const PAST_DAYS = 60;
 const FUTURE_DAYS = 365;
@@ -17,22 +23,21 @@ export const googleConnected = (s: UserSettings) => Boolean(s.integrations.googl
 const redirectUri = () => `${config.publicUrl.replace(/\/$/, '')}/api/webhooks/google-callback`;
 const secret = () => new TextEncoder().encode(config.appSecret);
 
-export async function authUrl(userId: number) {
-  const state = await new SignJWT({ p: 'google' }).setProtectedHeader({ alg: 'HS256' }).setSubject(String(userId)).setExpirationTime('15m').sign(secret());
+export async function authUrl(userId: number, purpose: GooglePurpose = 'calendar') {
+  const state = await new SignJWT({ p: STATE[purpose] }).setProtectedHeader({ alg: 'HS256' }).setSubject(String(userId)).setExpirationTime('15m').sign(secret());
   const q = new URLSearchParams({
     client_id: config.google.clientId,
     redirect_uri: redirectUri(),
     response_type: 'code',
-    scope: SCOPES.join(' '),
+    scope: SCOPES[purpose].join(' '),
     access_type: 'offline',
     prompt: 'consent',
-    include_granted_scopes: 'true',
     state,
   });
   return `${AUTH}?${q}`;
 }
 
-async function tokenRequest(body: Record<string, string>) {
+export async function tokenRequest(body: Record<string, string>) {
   const r = await fetch(TOKEN, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -44,18 +49,24 @@ async function tokenRequest(body: Record<string, string>) {
 }
 
 /** Completa l'OAuth: salva il refresh token cifrato nelle impostazioni dell'utente. */
-export async function handleCallback(db: DB, code: string, state: string) {
+export async function handleCallback(db: DB, code: string, state: string): Promise<{ userId: number; purpose: GooglePurpose }> {
   const { payload } = await jwtVerify(state, secret());
-  if (payload.p !== 'google') throw new Error('Stato OAuth non valido');
+  const purpose = (Object.keys(STATE) as GooglePurpose[]).find((k) => STATE[k] === payload.p);
+  if (!purpose) throw new Error('Stato OAuth non valido');
   const userId = Number(payload.sub);
   const t = await tokenRequest({ code, grant_type: 'authorization_code', redirect_uri: redirectUri() });
   const email = t.id_token ? (JSON.parse(Buffer.from(t.id_token.split('.')[1], 'base64url').toString()).email as string) : '';
+  if (purpose === 'drive') {
+    const prevDrive = getSettings(db, userId).integrations.driveRefreshToken;
+    saveSettings(db, userId, { integrations: { driveRefreshToken: t.refresh_token || prevDrive, driveEmail: email, driveFolderId: '' } });
+    return { userId, purpose };
+  }
   const prev = getSettings(db, userId).integrations.googleRefreshToken;
   saveSettings(db, userId, {
     integrations: { googleRefreshToken: t.refresh_token || prev, googleEmail: email, googleCalendarId: 'primary', googleLastSync: '' },
   });
   void syncCalendar(db, userId).catch(() => undefined);
-  return userId;
+  return { userId, purpose };
 }
 
 export function disconnectGoogle(db: DB, userId: number) {

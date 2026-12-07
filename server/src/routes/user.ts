@@ -7,6 +7,7 @@ import { config } from '../config.js';
 import { buildInstructions, toolsFor } from '../services/assistant.js';
 import { cancelAppointment, createAppointment, listAppointments, updateAppointment } from '../services/agenda.js';
 import { afterChange, afterDelete, authUrl, disconnectGoogle, googleAvailable, syncCalendar } from '../services/google.js';
+import { backupNow, disconnectDrive, listBackups, restoreBackup } from '../services/drive.js';
 import { getEmail, imapConfig, listEmails, markSeen, sendAndStore, syncMailbox, type Folder } from '../services/mailbox.js';
 import { chatMessages, listChats, sendChatMessage, whatsappConfigured } from '../services/whatsapp.js';
 import { PACKS, activatePlan, applyPack, canUseVoice, consumeMinutes, getSubscription, type Plan } from '../services/billing.js';
@@ -88,7 +89,7 @@ export const userRoutes =
     app.put('/settings', async (req) => {
       const patch = (req.body ?? {}) as { integrations?: Record<string, unknown> };
       // Campi gestiti solo dal server (collegamento Google, ultime sincronizzazioni)
-      for (const k of ['googleEmail', 'googleRefreshToken', 'googleLastSync', 'mailLastSync']) delete patch.integrations?.[k];
+      for (const k of ['googleEmail', 'googleRefreshToken', 'googleLastSync', 'mailLastSync', 'driveEmail', 'driveRefreshToken', 'driveFolderId', 'driveLastBackup']) delete patch.integrations?.[k];
       const saved = saveSettings(db, uid(req), patch);
       const phone = saved.integrations.sipNumber || saved.integrations.twilioFromNumber;
       if (phone) db.prepare('UPDATE users SET phone_number = ? WHERE id = ?').run(phone, uid(req));
@@ -146,6 +147,28 @@ export const userRoutes =
     });
     app.delete('/google', async (req) => {
       disconnectGoogle(db, uid(req));
+      return { ok: true };
+    });
+
+    // ---- Google Drive (backup dei dati personali) ----
+    const driveError = (reply: FastifyReply, e: unknown) => reply.code(400).send({ error: (e as Error).message });
+    app.get('/drive/status', async (req) => {
+      const s = getSettings(db, uid(req));
+      const i = s.integrations;
+      return { available: googleAvailable(), connected: Boolean(i.driveRefreshToken), email: i.driveEmail, lastBackup: i.driveLastBackup, auto: s.automations.driveAutoBackup };
+    });
+    app.post('/drive/connect', async (req, reply) => {
+      if (!googleAvailable()) return reply.code(400).send({ error: 'Google Drive non è ancora attivo sulla piattaforma: l’amministratore deve impostare GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET.' });
+      return { url: await authUrl(uid(req), 'drive') };
+    });
+    app.get('/drive/backups', async (req, reply) => listBackups(db, uid(req)).catch((e) => driveError(reply, e)));
+    app.post('/drive/backup', async (req, reply) => backupNow(db, uid(req)).catch((e) => driveError(reply, e)));
+    app.post('/drive/restore', async (req, reply) => {
+      const { fileId } = z.object({ fileId: z.string().min(1) }).parse(req.body);
+      return restoreBackup(db, uid(req), fileId).catch((e) => driveError(reply, e));
+    });
+    app.delete('/drive', async (req) => {
+      disconnectDrive(db, uid(req));
       return { ok: true };
     });
 
