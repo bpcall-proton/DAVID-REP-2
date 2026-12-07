@@ -1,5 +1,6 @@
 /**
- * Parola di attivazione ("David") con il riconoscimento vocale del browser.
+ * Parola di attivazione ("Sofia") con il riconoscimento vocale del browser.
+ * Fino alla parola di attivazione non si apre nessuna sessione GPT Realtime: nessun minuto né credito consumato.
  * Per la produzione si consiglia Picovoice Porcupine (riconoscimento sul dispositivo, nessun audio inviato fuori).
  */
 type Rec = {
@@ -19,7 +20,11 @@ export const wakeWordSupported = Boolean(Recognition);
 
 const variants = (word: string) => {
   const w = word.toLowerCase().trim();
-  const extra = w === 'david' ? ['davide', 'deivid', 'devid', 'dejvid', 'daivid'] : [];
+  const similar: Record<string, string[]> = {
+    sofia: ['sophia', 'sofya', 'sofie', 'sophie', 'soffia', 'sofìa'],
+    david: ['davide', 'deivid', 'devid', 'dejvid', 'daivid'],
+  };
+  const extra = similar[w] ?? [];
   return [w, ...extra];
 };
 

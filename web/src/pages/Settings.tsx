@@ -93,12 +93,14 @@ const GROUPS: Array<{ title: string; hint?: string; fields: Field[] }> = [
       ['automations', 'dailyBriefing', 'Riepilogo della giornata alle 8 via email', 'bool'],
       ['automations', 'whatsappAutoReply', 'Risposta automatica ai messaggi WhatsApp', 'bool'],
       ['automations', 'callSummaryEmail', 'Riassunto di ogni telefonata via email', 'bool'],
+      ['automations', 'learnHabits', 'Impara preferenze e abitudini dalle conversazioni con te (mai dalle telefonate)', 'bool'],
+      ['automations', 'proactiveTips', 'Dammi consigli di sua iniziativa', 'bool'],
     ],
   },
 ];
 
 export default function Settings() {
-  const { refresh } = useAuth();
+  const { refresh, me } = useAuth();
   const [s, setS] = useState<S | null>(null);
   const [msg, setMsg] = useState('');
   const [calls, setCalls] = useState<any[]>([]);
@@ -194,10 +196,16 @@ export default function Settings() {
       </section>
 
       <section className="card">
-        <h2>Memoria di David</h2>
+        <h2>Memoria di {me?.profile.assistantName || 'Sofia'}</h2>
+        <p className="muted">Ciò che ha imparato su di te dalle vostre conversazioni. Puoi cancellare ogni voce.</p>
         <ul className="list">
           {memories.map((m) => (
-            <li key={m.id}>{m.content}</li>
+            <li key={m.id}>
+              <span className="tag">{m.kind ?? 'nota'}</span> {m.content} {m.source === 'automatica' && <span className="muted">· imparato da sola</span>}{' '}
+              <button className="btn-ghost" onClick={() => api(`/memories/${m.id}`, { method: 'DELETE' }).then(() => setMemories((ms) => ms.filter((x) => x.id !== m.id)))}>
+                ✕
+              </button>
+            </li>
           ))}
           {!memories.length && <li className="muted">Nessun ricordo salvato.</li>}
         </ul>

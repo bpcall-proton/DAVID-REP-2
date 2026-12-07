@@ -13,6 +13,7 @@ import { PACKS, activatePlan, applyPack, canUseVoice, consumeMinutes, getSubscri
 import { openaiFor, voiceFor } from '../services/openai.js';
 import { getPublicSettings, getSettings, saveSettings } from '../services/settings.js';
 import { runTool } from '../services/tools.js';
+import { learnFromConversation, ownerKnowledge } from '../services/memory.js';
 
 type Guard = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 
@@ -200,6 +201,17 @@ export const userRoutes =
       db.prepare('DELETE FROM memories WHERE user_id = ?').run(uid(req));
       return { ok: true };
     });
+    app.delete('/memories/:id', async (req) => {
+      db.prepare('DELETE FROM memories WHERE id = ? AND user_id = ?').run(Number((req.params as { id: string }).id), uid(req));
+      return { ok: true };
+    });
+    /** Fine conversazione personale: Sofia impara preferenze e abitudini in background. */
+    app.post('/learn', async (req) => {
+      const { transcript } = z.object({ transcript: z.string().max(50000) }).parse(req.body);
+      const userId = uid(req);
+      void learnFromConversation(db, userId, transcript).catch((e) => req.log.warn({ err: e }, 'apprendimento non riuscito'));
+      return { ok: true };
+    });
 
     // ---- Voce in tempo reale (GPT Realtime via WebRTC) ----
     app.post('/realtime/session', async (req, reply) => {
@@ -211,7 +223,7 @@ export const userRoutes =
         session: {
           type: 'realtime',
           model: config.realtimeModel,
-          instructions: buildInstructions('web', s),
+          instructions: buildInstructions('web', s, ownerKnowledge(db, uid(req))),
           audio: {
             input: { transcription: { model: 'gpt-4o-mini-transcribe' }, turn_detection: { type: 'semantic_vad' } },
             output: { voice: voiceFor(s) as any },

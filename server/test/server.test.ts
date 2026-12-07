@@ -15,6 +15,7 @@ const { saveSettings, getSettings, getPublicSettings, MASK } = await import('../
 const { freeSlots, createAppointment, zonedToUtc } = await import('../src/services/agenda.js');
 const { toolsFor, buildInstructions } = await import('../src/services/assistant.js');
 const { sipNumber } = await import('../src/services/phone.js');
+const { isDuplicate, parseLearned, addMemory, ownerKnowledge } = await import('../src/services/memory.js');
 
 const db = openDb(':memory:');
 let app: Awaited<ReturnType<typeof buildApp>>;
@@ -182,5 +183,35 @@ describe('agenda, Google Calendar, WhatsApp e posta', () => {
     expect(listEmails(db, u, 'inbox', 'anna')).toHaveLength(1);
     saveSettings(db, u, { integrations: { smtpHost: 'smtp.studio.it', smtpUser: 'me@studio.it', smtpPass: 'pw' } });
     expect(imapConfig(getSettings(db, u))).toMatchObject({ host: 'imap.studio.it', port: 993, user: 'me@studio.it' });
+  });
+});
+
+describe('Sofia: nome e memoria', () => {
+
+  it('chi aveva ancora David passa a Sofia, nome e parola di attivazione', () => {
+    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('sofia@a.it', 'S', 'x')").run().lastInsertRowid);
+    db.prepare('INSERT INTO settings (user_id, data) VALUES (?, ?)').run(u, JSON.stringify({ profile: { assistantName: 'David', wakeWord: 'david' } }));
+    const s = getSettings(db, u);
+    expect(s.profile.assistantName).toBe('Sofia');
+    expect(s.profile.wakeWord).toBe('sofia');
+    expect(buildInstructions('web', s)).toContain('sei una donna');
+  });
+
+  it('impara senza duplicati e usa la memoria solo nella conversazione personale', () => {
+    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('mem@a.it', 'M', 'x')").run().lastInsertRowid);
+    const learned = parseLearned(
+      '{"memorie":[{"tipo":"preferenza","testo":"Il titolare preferisce gli appuntamenti al mattino"},{"tipo":"sconosciuto","testo":"x"}],"consigli":[{"testo":"Bloccare la pausa pranzo in agenda"}]}',
+    );
+    expect(learned).toEqual([
+      { kind: 'preferenza', content: 'Il titolare preferisce gli appuntamenti al mattino' },
+      { kind: 'consiglio', content: 'Bloccare la pausa pranzo in agenda' },
+    ]);
+    expect(parseLearned('non json')).toEqual([]);
+    for (const l of learned) expect(addMemory(db, u, l.content, l.kind, 'automatica')).toBe(true);
+    expect(addMemory(db, u, 'il titolare preferisce appuntamenti al mattino')).toBe(false);
+    expect(isDuplicate('Il figlio si chiama Marco', ['Il titolare preferisce il caffè amaro'])).toBe(false);
+    const k = ownerKnowledge(db, u);
+    expect(k).toContain('[preferenza] Il titolare preferisce gli appuntamenti al mattino');
+    expect(k).toContain('Bloccare la pausa pranzo');
   });
 });

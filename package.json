@@ -1,7 +1,7 @@
 {
   "name": "david-assistente",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "David: assistente personale e segretaria telefonica AI con avatar olografico",
   "workspaces": ["server", "web"],
   "scripts": {

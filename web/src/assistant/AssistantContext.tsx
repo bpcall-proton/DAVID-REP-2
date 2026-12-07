@@ -5,6 +5,7 @@ import PortraitAvatar from '../avatar/PortraitAvatar';
 import { RealtimeVoice, type VoiceStatus } from '../voice/realtime';
 import { WakeWord, wakeWordSupported } from '../voice/wakeword';
 import { useAuth } from '../lib/auth';
+import { api } from '../lib/api';
 
 export type Panel = 'nessuno' | 'agenda' | 'messaggi' | 'compiti';
 export interface Line {
@@ -30,7 +31,7 @@ const STATUS_TEXT: Record<VoiceStatus, string> = {
   speaking: '',
 };
 
-/** Evento globale: i dati sono cambiati (es. David ha creato un appuntamento). */
+/** Evento globale: i dati sono cambiati (es. Sofia ha creato un appuntamento). */
 export const RELOAD_EVENT = 'david:reload';
 
 interface AssistantApi {
@@ -53,7 +54,7 @@ export const useAssistant = () => useContext(Ctx);
 
 /**
  * Voce, parola di attivazione e avatar vivono sopra le pagine:
- * cambiando pagina la conversazione e l'ascolto di «David» restano attivi.
+ * cambiando pagina la conversazione e l'ascolto di «Sofia» restano attivi.
  */
 export function AssistantProvider({ children }: { children: ReactNode }) {
   const { me, refresh } = useAuth();
@@ -62,7 +63,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const home = pathname === '/';
   const homeRef = useRef(home);
   homeRef.current = home;
-  const wake = me!.profile.wakeWord || 'david';
+  const wake = me!.profile.wakeWord || 'sofia';
+  const name = me!.profile.assistantName || 'Sofia';
   const [panel, setPanel] = useState<Panel>('nessuno');
   const [status, setStatus] = useState<VoiceStatus>('off');
   const [lines, setLines] = useState<Line[]>([]);
@@ -71,19 +73,22 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const [reload, setReload] = useState(0);
   const controls = useRef<AvatarControls>({ state: 'sleeping', look: { x: 0, y: 0 }, smile: 0, lipsync: null });
   const lineId = useRef(0);
+  const said = useRef<string[]>([]);
 
   const voice = useMemo(
     () =>
       new RealtimeVoice({
         status: setStatus,
-        transcript: (role, t, final) =>
-          setLines((ls) => {
+        transcript: (role, t, final) => {
+          if (final && t.trim()) said.current.push(`${role === 'user' ? 'Titolare' : name}: ${t.trim()}`);
+          return setLines((ls) => {
             const last = ls[ls.length - 1];
             if (last && last.role === role && role === 'assistant' && (!final || last.text.length <= t.length) && last.id === lineId.current)
               return [...ls.slice(0, -1), { ...last, text: t }];
             lineId.current++;
             return [...ls.slice(-7), { id: lineId.current, role, text: t }];
-          }),
+          });
+        },
         panel: (p) => {
           const target = (['agenda', 'messaggi', 'compiti'].includes(p) ? p : 'nessuno') as Panel;
           if (homeRef.current || target === 'nessuno') return setPanel(target);
@@ -101,10 +106,18 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         error: setError,
         minutes: () => void refresh(),
       }),
-    [refresh, navigate],
+    [refresh, navigate, name],
   );
 
   useEffect(() => () => voice.disconnect(), [voice]);
+
+  // A fine conversazione Sofia impara dal dialogo (preferenze, abitudini) in background.
+  useEffect(() => {
+    if (status !== 'off' || !said.current.length) return;
+    const transcript = said.current.join('\n');
+    said.current = [];
+    void api('/learn', { body: { transcript } }).catch(() => undefined);
+  }, [status]);
 
   const start = useCallback(
     (first?: string) => {

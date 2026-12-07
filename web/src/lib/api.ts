@@ -1,7 +1,11 @@
 import { Capacitor } from '@capacitor/core';
 
-/** Nell'app nativa le API stanno sul server pubblico (VITE_API_URL), nel web sullo stesso dominio. */
-export const API_BASE = Capacitor.isNativePlatform() ? (import.meta.env.VITE_API_URL ?? '') : '';
+export const isNative = Capacitor.isNativePlatform();
+
+const SERVER = 'david_server';
+/** Nell'app nativa le API stanno sul server scelto al primo avvio (o VITE_API_URL), nel web sullo stesso dominio. */
+export const getServerUrl = () => (isNative ? (localStorage.getItem(SERVER) ?? import.meta.env.VITE_API_URL ?? '') : '');
+export const setServerUrl = (url: string) => localStorage.setItem(SERVER, url.trim().replace(/\/+$/, ''));
 
 const TOKEN = 'david_token';
 export const getToken = () => localStorage.getItem(TOKEN);
@@ -21,7 +25,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-  const r = await fetch(`${API_BASE}/api${path}`, {
+  const r = await fetch(`${getServerUrl()}/api${path}`, {
     method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'),
     headers,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,

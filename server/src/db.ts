@@ -169,6 +169,8 @@ function migrate(db: DB) {
   add('appointments', 'color', 'TEXT');
   add('appointments', 'google_event_id', 'TEXT');
   add('appointments', 'updated_at', 'TEXT');
+  add('memories', 'kind', "TEXT NOT NULL DEFAULT 'nota'");
+  add('memories', 'source', "TEXT NOT NULL DEFAULT 'conversazione'");
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS appointments_google ON appointments (user_id, google_event_id) WHERE google_event_id IS NOT NULL');
 }
 

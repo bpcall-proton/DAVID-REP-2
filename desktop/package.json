@@ -1,0 +1,25 @@
+{
+  "name": "david-desktop",
+  "private": true,
+  "version": "0.2.0",
+  "description": "David: assistente personale e segretaria telefonica AI",
+  "author": "BpCall",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win portable --x64"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "it.bpcall.david",
+    "productName": "David",
+    "files": ["main.cjs", "preload.cjs", "setup.html"],
+    "directories": { "output": "release" },
+    "win": { "signAndEditExecutable": false },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true },
+    "portable": { "artifactName": "David-${version}-portable.exe" }
+  }
+}

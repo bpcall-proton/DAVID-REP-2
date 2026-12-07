@@ -61,6 +61,8 @@ export interface UserSettings {
     dailyBriefing: boolean;
     whatsappAutoReply: boolean;
     callSummaryEmail: boolean;
+    learnHabits: boolean;
+    proactiveTips: boolean;
   };
 }
 
@@ -78,14 +80,14 @@ export const MASK = '••••••••';
 
 export const defaultSettings = (): UserSettings => ({
   profile: {
-    assistantName: 'David',
-    wakeWord: 'david',
+    assistantName: 'Sofia',
+    wakeWord: 'sofia',
     ownerName: '',
     ownerPhone: '',
     language: 'it',
     timezone: 'Europe/Rome',
     personality: 'Cordiale, professionale, sintetica. Dai del lei ai clienti e del tu al titolare.',
-    phoneGreeting: 'Buongiorno, sono l’assistente virtuale. Come posso aiutarla?',
+    phoneGreeting: 'Buongiorno, sono Sofia, l’assistente virtuale. Come posso aiutarla?',
     workStart: '09:00',
     workEnd: '18:00',
     vipContacts: [],
@@ -134,6 +136,8 @@ export const defaultSettings = (): UserSettings => ({
     dailyBriefing: false,
     whatsappAutoReply: false,
     callSummaryEmail: true,
+    learnHabits: true,
+    proactiveTips: true,
   },
 });
 
@@ -164,7 +168,16 @@ function setPath(o: Obj, path: string, value: unknown) {
 
 function readRaw(db: DB, userId: number): UserSettings {
   const row = db.prepare('SELECT data FROM settings WHERE user_id = ?').get(userId) as { data: string } | undefined;
-  return merge(defaultSettings(), row ? JSON.parse(row.data) : {});
+  return renameAssistant(merge(defaultSettings(), row ? JSON.parse(row.data) : {}));
+}
+
+/** L'assistente si chiamava David come il programma: chi non l'aveva rinominato passa a Sofia. */
+function renameAssistant(s: UserSettings): UserSettings {
+  const p = s.profile;
+  if (p.assistantName === 'David') p.assistantName = 'Sofia';
+  if (p.wakeWord.toLowerCase() === 'david') p.wakeWord = 'sofia';
+  if (p.phoneGreeting === 'Buongiorno, sono l’assistente virtuale. Come posso aiutarla?') p.phoneGreeting = defaultSettings().profile.phoneGreeting;
+  return s;
 }
 
 export function getSettings(db: DB, userId: number): UserSettings {

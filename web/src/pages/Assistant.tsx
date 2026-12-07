@@ -159,7 +159,7 @@ function TasksPanel({ reload }: { reload: number }) {
             {t.result && <pre className="msg-body">{t.result}</pre>}
           </li>
         ))}
-        {!rows.length && <li className="muted">Nessun compito. In Modalità Pro chiedi a David un lavoro lungo: lo esegue in background.</li>}
+        {!rows.length && <li className="muted">Nessun compito. In Modalità Pro chiedi a Sofia un lavoro lungo: lo esegue in background.</li>}
       </ul>
     </>
   );
