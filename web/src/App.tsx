@@ -1,14 +1,20 @@
-import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
+import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from './lib/auth';
 import { num } from './lib/api';
+import { AssistantProvider } from './assistant/AssistantContext';
 import Login from './pages/Login';
 import Assistant from './pages/Assistant';
+import Calendar from './pages/Calendar';
+import Appointments from './pages/Appointments';
+import WhatsApp from './pages/WhatsApp';
+import Mail from './pages/Mail';
 import Service from './pages/Service';
 import Settings from './pages/Settings';
 import Admin from './pages/Admin';
 
 export default function App() {
   const { me, loading, logout } = useAuth();
+  const { pathname } = useLocation();
   if (loading) return <div className="splash">David</div>;
   if (!me)
     return (
@@ -17,37 +23,47 @@ export default function App() {
       </Routes>
     );
   return (
-    <div className="shell">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-dot" /> {me.profile.assistantName}
-        </div>
-        <nav>
-          <NavLink to="/" end>
-            Assistente
-          </NavLink>
-          <NavLink to="/servizio">Servizio</NavLink>
-          <NavLink to="/impostazioni">Impostazioni</NavLink>
-          {me.user.role === 'admin' && <NavLink to="/admin">Admin</NavLink>}
-        </nav>
-        <div className="topbar-right">
-          <NavLink to="/servizio" className={`pill ${me.subscription.minutes_left <= 5 ? 'pill-warn' : ''}`}>
-            {num(me.subscription.minutes_left, 1)} min
-          </NavLink>
-          <button className="btn-ghost" onClick={logout}>
-            Esci
-          </button>
-        </div>
-      </header>
-      <main>
-        <Routes>
-          <Route path="/" element={<Assistant />} />
-          <Route path="/servizio" element={<Service />} />
-          <Route path="/impostazioni" element={<Settings />} />
-          {me.user.role === 'admin' && <Route path="/admin/*" element={<Admin />} />}
-          <Route path="*" element={<Navigate to="/" />} />
-        </Routes>
-      </main>
-    </div>
+    <AssistantProvider>
+      <div className={`shell ${pathname === '/' ? 'shell-home' : 'shell-work'}`}>
+        <header className="topbar">
+          <div className="brand">
+            <span className="brand-dot" /> {me.profile.assistantName}
+          </div>
+          <nav>
+            <NavLink to="/" end>
+              Assistente
+            </NavLink>
+            <NavLink to="/agenda">Agenda</NavLink>
+            <NavLink to="/appuntamenti">Appuntamenti</NavLink>
+            <NavLink to="/mail">Mail</NavLink>
+            <NavLink to="/whatsapp">WhatsApp</NavLink>
+            <NavLink to="/servizio">Servizio</NavLink>
+            <NavLink to="/impostazioni">Impostazioni</NavLink>
+            {me.user.role === 'admin' && <NavLink to="/admin">Admin</NavLink>}
+          </nav>
+          <div className="topbar-right">
+            <NavLink to="/servizio" className={`pill ${me.subscription.minutes_left <= 5 ? 'pill-warn' : ''}`}>
+              {num(me.subscription.minutes_left, 1)} min
+            </NavLink>
+            <button className="btn-ghost" onClick={logout}>
+              Esci
+            </button>
+          </div>
+        </header>
+        <main>
+          <Routes>
+            <Route path="/" element={<Assistant />} />
+            <Route path="/agenda" element={<Calendar />} />
+            <Route path="/appuntamenti" element={<Appointments />} />
+            <Route path="/mail" element={<Mail />} />
+            <Route path="/whatsapp" element={<WhatsApp />} />
+            <Route path="/servizio" element={<Service />} />
+            <Route path="/impostazioni" element={<Settings />} />
+            {me.user.role === 'admin' && <Route path="/admin/*" element={<Admin />} />}
+            <Route path="*" element={<Navigate to="/" />} />
+          </Routes>
+        </main>
+      </div>
+    </AssistantProvider>
   );
 }

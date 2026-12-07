@@ -2,10 +2,11 @@ import type { DB } from '../db.js';
 import { config } from '../config.js';
 import { cancelAppointment, createAppointment, formatLocal, freeSlots, listAppointments, updateAppointment } from './agenda.js';
 import { CREDIT_COST, consumeCredits } from './billing.js';
-import { sendMail } from './mailer.js';
+import { sendAndStore } from './mailbox.js';
 import { getSettings } from './settings.js';
-import { sendWhatsapp } from './whatsapp.js';
+import { normalizePhone, sendWhatsapp } from './whatsapp.js';
 import { openaiFor } from './openai.js';
+import { afterChange, afterDelete } from './google.js';
 import { startOutboundCall } from './phone.js';
 import type { Channel } from './assistant.js';
 
@@ -42,22 +43,23 @@ export async function runTool(db: DB, userId: number, name: string, args: Args, 
         .map((iso) => ({ starts_at: iso, quando: formatLocal(iso, tz) }));
     case 'create_appointment': {
       const r = createAppointment(db, userId, { ...args, source: channel } as any);
+      if (r.ok) afterChange(db, userId, r.appointment.id);
       return r.ok ? { ok: true, appuntamento: withLocal(r.appointment) } : { ...r, conflicts: r.conflicts.map(withLocal) };
     }
-    case 'update_appointment':
-      return updateAppointment(db, userId, Number(args.id), args);
-    case 'cancel_appointment':
-      return cancelAppointment(db, userId, Number(args.id));
+    case 'update_appointment': {
+      const { force: _f, ...patch } = args;
+      const r = updateAppointment(db, userId, Number(args.id), patch);
+      if (r.ok) afterChange(db, userId, r.appointment.id);
+      return r;
+    }
+    case 'cancel_appointment': {
+      const { googleEventId, ...r } = cancelAppointment(db, userId, Number(args.id));
+      if (r.ok) afterDelete(db, userId, googleEventId);
+      return r;
+    }
     case 'send_email': {
       try {
-        await sendMail(s, args.to, args.subject, args.body);
-        db.prepare("INSERT INTO messages (user_id, channel, direction, counterpart, subject, body) VALUES (?, 'email', 'out', ?, ?, ?)").run(
-          userId,
-          args.to,
-          args.subject,
-          args.body,
-        );
-        return { ok: true };
+        return await sendAndStore(db, userId, { to: args.to, subject: args.subject, body: args.body });
       } catch (e) {
         return { error: (e as Error).message };
       }
@@ -65,7 +67,7 @@ export async function runTool(db: DB, userId: number, name: string, args: Args, 
     case 'send_whatsapp': {
       try {
         await sendWhatsapp(s, args.to, args.text);
-        db.prepare("INSERT INTO messages (user_id, channel, direction, counterpart, body) VALUES (?, 'whatsapp', 'out', ?, ?)").run(userId, args.to, args.text);
+        db.prepare("INSERT INTO messages (user_id, channel, direction, counterpart, body) VALUES (?, 'whatsapp', 'out', ?, ?)").run(userId, normalizePhone(args.to), args.text);
         return { ok: true };
       } catch (e) {
         return { error: (e as Error).message };

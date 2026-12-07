@@ -1,10 +1,12 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 process.env.NODE_ENV = 'test';
 process.env.APP_SECRET = 'test-secret';
 process.env.ADMIN_EMAIL = 'admin@test.it';
 process.env.ADMIN_PASSWORD = 'admin-password ';
 process.env.DEMO_PAYMENTS = 'true';
+process.env.GOOGLE_CLIENT_ID = 'gid';
+process.env.GOOGLE_CLIENT_SECRET = 'gsecret';
 
 const { openDb } = await import('../src/db.js');
 const { buildApp } = await import('../src/app.js');
@@ -107,5 +109,78 @@ describe('API', () => {
     expect((await app.inject({ url: '/api/me', headers: h })).statusCode).toBe(403);
     expect((await app.inject({ method: 'DELETE', url: `/api/admin/users/${id}`, headers: admin })).statusCode).toBe(200);
     expect((await app.inject({ url: '/api/me', headers: h })).statusCode).toBe(401);
+  });
+});
+
+describe('agenda, Google Calendar, WhatsApp e posta', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('crea con ora di fine, rifiuta le sovrapposizioni salvo force', () => {
+    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('cal@a.it', 'C', 'x')").run().lastInsertRowid);
+    const a = createAppointment(db, u, { title: 'A', starts_at: '2030-01-10T09:00:00Z', ends_at: '2030-01-10T10:30:00Z' });
+    expect(a.ok && a.appointment.ends_at).toBe('2030-01-10T10:30:00.000Z');
+    expect(createAppointment(db, u, { title: 'B', starts_at: '2030-01-10T10:00:00Z' }).ok).toBe(false);
+    expect(createAppointment(db, u, { title: 'B', starts_at: '2030-01-10T10:00:00Z', force: true }).ok).toBe(true);
+  });
+
+  it('sincronizza in due direzioni con Google Calendar', async () => {
+    const { syncCalendar } = await import('../src/services/google.js');
+    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('g@a.it', 'G', 'x')").run().lastInsertRowid);
+    saveSettings(db, u, { integrations: { googleRefreshToken: 'refresh' } });
+    const now = new Date('2030-03-01T08:00:00Z');
+    createAppointment(db, u, { title: 'Locale', starts_at: '2030-03-02T09:00:00Z' });
+    db.prepare("INSERT INTO appointments (user_id, title, starts_at, ends_at, google_event_id) VALUES (?, 'Vecchio', '2030-03-03T09:00:00Z', '2030-03-03T10:00:00Z', 'gone')").run(u);
+    const calls: Array<{ url: string; method: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, method: init?.method ?? 'GET' });
+        const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200 });
+        if (url.includes('oauth2')) return json({ access_token: 'tok' });
+        if (init?.method === 'POST') return json({ id: 'new-from-david' });
+        return json({
+          items: [
+            { id: 'ev1', summary: 'Dentista', start: { dateTime: '2030-03-05T14:00:00+01:00' }, end: { dateTime: '2030-03-05T15:00:00+01:00' } },
+            { id: 'ev2', summary: 'Ferie', start: { date: '2030-03-10' }, end: { date: '2030-03-11' } },
+            { id: 'ev3', status: 'cancelled' },
+          ],
+        });
+      }),
+    );
+    const r = await syncCalendar(db, u, now);
+    expect(r).toMatchObject({ imported: 2, removed: 1, exported: 1 });
+    const rows = db.prepare('SELECT title, starts_at, all_day, google_event_id FROM appointments WHERE user_id = ? ORDER BY starts_at').all(u) as any[];
+    expect(rows.map((x) => x.title)).toEqual(['Locale', 'Dentista', 'Ferie']);
+    expect(rows[0].google_event_id).toBe('new-from-david');
+    expect(rows[1].starts_at).toBe('2030-03-05T13:00:00.000Z');
+    expect(rows[2].all_day).toBe(1);
+    expect(calls.some((c) => c.method === 'POST' && c.url.includes('/calendars/primary/events'))).toBe(true);
+  });
+
+  it('raggruppa le chat WhatsApp per numero e le segna lette', async () => {
+    const { listChats, chatMessages } = await import('../src/services/whatsapp.js');
+    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('w@a.it', 'W', 'x')").run().lastInsertRowid);
+    const ins = db.prepare("INSERT INTO messages (user_id, channel, direction, counterpart, subject, body, status) VALUES (?, 'whatsapp', ?, ?, ?, ?, ?)");
+    ins.run(u, 'in', '393331112222', 'Mario', 'Ciao', 'received');
+    ins.run(u, 'out', '393331112222', null, 'Buongiorno Mario', 'sent');
+    ins.run(u, 'in', '393334445555', null, 'Info?', 'received');
+    const chats = listChats(db, u);
+    expect(chats).toHaveLength(2);
+    const mario = chats.find((c) => c.phone === '393331112222')!;
+    expect(mario).toMatchObject({ name: 'Mario', unread: 1, total: 2, last_body: 'Buongiorno Mario' });
+    expect(chatMessages(db, u, '+39 333 111 2222')).toHaveLength(2);
+    expect(listChats(db, u).find((c) => c.phone === '393331112222')!.unread).toBe(0);
+  });
+
+  it('elenca e cerca la posta sincronizzata', async () => {
+    const { listEmails, imapConfig } = await import('../src/services/mailbox.js');
+    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('m@a.it', 'M', 'x')").run().lastInsertRowid);
+    const ins = db.prepare("INSERT INTO emails (user_id, folder, message_id, from_addr, subject, date, snippet) VALUES (?, 'inbox', ?, ?, ?, ?, ?)");
+    ins.run(u, '<1@x>', 'anna@studio.it', 'Preventivo', '2030-01-01T10:00:00Z', 'Allego il preventivo');
+    ins.run(u, '<2@x>', 'luca@x.it', 'Riunione', '2030-01-02T10:00:00Z', 'Ci vediamo');
+    expect((listEmails(db, u, 'inbox') as any[]).map((e) => e.subject)).toEqual(['Riunione', 'Preventivo']);
+    expect(listEmails(db, u, 'inbox', 'anna')).toHaveLength(1);
+    saveSettings(db, u, { integrations: { smtpHost: 'smtp.studio.it', smtpUser: 'me@studio.it', smtpPass: 'pw' } });
+    expect(imapConfig(getSettings(db, u))).toMatchObject({ host: 'imap.studio.it', port: 993, user: 'me@studio.it' });
   });
 });

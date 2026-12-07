@@ -37,6 +37,15 @@ export interface UserSettings {
     smtpUser: string;
     smtpPass: string;
     smtpFrom: string;
+    imapHost: string;
+    imapPort: number;
+    imapUser: string;
+    imapPass: string;
+    googleEmail: string;
+    googleRefreshToken: string;
+    googleCalendarId: string;
+    googleLastSync: string;
+    mailLastSync: string;
     whatsappPhoneNumberId: string;
     whatsappToken: string;
     sipNumber: string;
@@ -59,6 +68,8 @@ export const SECRET_FIELDS = [
   'engine.customLlmApiKey',
   'integrations.openaiApiKey',
   'integrations.smtpPass',
+  'integrations.imapPass',
+  'integrations.googleRefreshToken',
   'integrations.whatsappToken',
   'integrations.twilioAuthToken',
 ] as const;
@@ -99,6 +110,15 @@ export const defaultSettings = (): UserSettings => ({
     smtpUser: '',
     smtpPass: '',
     smtpFrom: '',
+    imapHost: '',
+    imapPort: 993,
+    imapUser: '',
+    imapPass: '',
+    googleEmail: '',
+    googleRefreshToken: '',
+    googleCalendarId: 'primary',
+    googleLastSync: '',
+    mailLastSync: '',
     whatsappPhoneNumberId: '',
     whatsappToken: '',
     sipNumber: '',
