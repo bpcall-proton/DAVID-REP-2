@@ -28,14 +28,14 @@ const norm = (t: string) =>
     .replace(/\s+/g, ' ')
     .trim();
 
-/** Somiglianza tra due frasi (parole in comune): evita di salvare due volte lo stesso ricordo. */
+/** Somiglianza tra due frasi (parole in comune su parole totali): evita di salvare due volte lo stesso ricordo. */
 export function isDuplicate(a: string, known: string[]): boolean {
   const wa = new Set(norm(a).split(' ').filter((w) => w.length > 2));
   if (!wa.size) return true;
   return known.some((k) => {
     const wk = new Set(norm(k).split(' ').filter((w) => w.length > 2));
     const common = [...wa].filter((w) => wk.has(w)).length;
-    return norm(a) === norm(k) || common / Math.min(wa.size, wk.size || 1) >= 0.8;
+    return norm(a) === norm(k) || common / (wa.size + wk.size - common) >= 0.8;
   });
 }
 
