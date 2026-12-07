@@ -1,6 +1,6 @@
 import { config } from './config.js';
 import { openDb } from './db.js';
-import { buildApp } from './app.js';
+import { buildApp } from './buildApp.js';
 import { startScheduler } from './services/scheduler.js';
 
 const db = openDb();

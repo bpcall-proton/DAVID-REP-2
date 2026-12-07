@@ -9,7 +9,7 @@ process.env.GOOGLE_CLIENT_ID = 'gid';
 process.env.GOOGLE_CLIENT_SECRET = 'gsecret';
 
 const { openDb, renameToSofia } = await import('../src/db.js');
-const { buildApp } = await import('../src/app.js');
+const { buildApp } = await import('../src/buildApp.js');
 const { activatePlan, applyPack, consumeMinutes, consumeCredits, getSubscription } = await import('../src/services/billing.js');
 const { saveSettings, getSettings, getPublicSettings, MASK } = await import('../src/services/settings.js');
 const { freeSlots, createAppointment, zonedToUtc } = await import('../src/services/agenda.js');
