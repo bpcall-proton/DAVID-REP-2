@@ -503,6 +503,10 @@ describe('Sofia: nome e memoria', () => {
     const evening = await checkAvailability(db, u, zonedToUtc(day, '21:00', tz).toISOString(), 30, '09:00', '19:00', tz);
     expect(evening).toMatchObject({ libero: true, fuori_orario: true, occupato_da: [] });
     expect(evening.alternative.length).toBeGreaterThan(0);
+    expect(await checkAvailability(db, u, zonedToUtc(day, '22:00', tz).toISOString(), 30, null, null, tz)).toMatchObject({ libero: true, fuori_orario: false, alternative: [] });
+    const near = await checkAvailability(db, u, zonedToUtc(day, '10:30', tz).toISOString(), 30, null, null, tz);
+    expect(near).toMatchObject({ libero: false, fuori_orario: false });
+    expect(near.alternative[0].starts_at).toBe(zonedToUtc(day, '08:30', tz).toISOString());
     expect(await knownCallerNote(db, u, '00393331112233', tz)).toContain('Mario Rossi');
     expect(await knownCallerNote(db, u, '3331112233', tz)).toContain('Mario Rossi');
     expect(await knownCallerNote(db, u, '+443331112233', tz)).toBe('');

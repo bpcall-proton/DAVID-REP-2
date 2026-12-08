@@ -42,6 +42,8 @@ export async function runTool(db: DB, userId: number, name: string, args: Args, 
       return { totale: list.length, appuntamenti: list, ...(list.length ? {} : { nota: 'Nessun appuntamento in questo periodo.' }) };
     }
     case 'check_availability':
+      // Sul web prenota il titolare per sé: l'orario di lavoro vale solo per i clienti al telefono o su WhatsApp.
+      if (channel === 'web') return checkAvailability(db, userId, args.starts_at, args.duration_minutes ?? 30, null, null, tz);
       return checkAvailability(db, userId, args.starts_at, args.duration_minutes ?? 30, s.profile.workStart, s.profile.workEnd, tz);
     case 'find_free_slots':
       return (await freeSlots(db, userId, args.date, args.duration_minutes ?? 30, s.profile.workStart, s.profile.workEnd, tz))

@@ -152,12 +152,21 @@ section.card { margin-top: 1rem; }
 .holo-fallback { width: 100%; height: 100%; border-radius: 50%; background: radial-gradient(circle, rgba(94, 230, 255, 0.35), transparent 60%); animation: pulse 3s infinite; }
 @keyframes base { 50% { opacity: 0.6; transform: scaleX(0.92); } }
 
-.transcript { position: absolute; left: 50%; transform: translateX(-50%); bottom: 210px; width: min(720px, 92vw); display: grid; gap: 0.4rem; pointer-events: none; }
+/* Conversazione: riquadro a destra che si può scorrere */
+.transcript {
+  position: absolute; right: 1rem; top: 1rem; bottom: 1rem; width: min(380px, 30vw); z-index: 4; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 0.4rem; padding: 0.8rem; border-radius: 18px; background: rgba(14, 22, 38, 0.55); border: 1px solid var(--line); backdrop-filter: blur(12px);
+}
+.transcript-empty { margin: auto; text-align: center; font-size: 0.85rem; }
 .panel-agenda .transcript, .panel-messaggi .transcript, .panel-compiti .transcript { display: none; }
-.bubble { padding: 0.5rem 0.8rem; border-radius: 12px; max-width: 85%; font-size: 0.95rem; background: var(--panel); border: 1px solid var(--line); animation: fade 0.3s; }
-.bubble-user { justify-self: end; color: var(--muted); }
-.bubble-assistant { justify-self: start; }
-.bubble:not(:nth-last-child(-n + 3)) { opacity: 0.35; }
+.bubble { padding: 0.5rem 0.8rem; border-radius: 12px; max-width: 85%; font-size: 0.95rem; background: var(--panel); border: 1px solid var(--line); animation: fade 0.3s; white-space: pre-wrap; }
+.bubble-user { align-self: flex-end; color: var(--muted); }
+.bubble-assistant { align-self: flex-start; }
+.view-dots { display: none; }
+@media (min-width: 761px) {
+  .panel-nessuno .dock, .holo.holo-home.pos-center { left: calc((100% - min(380px, 30vw) - 2rem) / 2); }
+  .panel-nessuno .dock { width: min(640px, calc(100vw - min(380px, 30vw) - 4rem)); }
+}
 @keyframes fade { from { opacity: 0; transform: translateY(6px); } }
 
 .dock { position: absolute; left: 50%; bottom: 1.2rem; transform: translateX(-50%); width: min(720px, 94vw); display: grid; justify-items: center; gap: 0.6rem; z-index: 5; }
@@ -196,6 +205,15 @@ section.card { margin-top: 1rem; }
   .stage { height: calc(100vh - 100px); }
   .holo.holo-home.pos-left, .holo.holo-home.pos-right { left: 50%; top: 100px; height: 30vh; width: 60vw; }
   .side { left: 0.5rem !important; right: 0.5rem !important; width: auto; top: 34vh; transform: none !important; bottom: 210px; }
+  /* Telefono: in primo piano il viso; con lo swipe si passa alla chat e si torna indietro */
+  .stage { touch-action: pan-y; }
+  .transcript { left: 0.5rem; right: 0.5rem; top: 2rem; bottom: 220px; width: auto; transition: transform 0.35s ease, opacity 0.35s ease; }
+  .view-holo .transcript { transform: translateX(-105%); opacity: 0; pointer-events: none; }
+  .holo.holo-home { transition: opacity 0.35s ease, transform 0.35s ease; }
+  .chat-view .holo.holo-home { opacity: 0; transform: translateX(30%); pointer-events: none; }
+  .view-dots { display: flex; gap: 0.5rem; position: absolute; top: 0.6rem; left: 50%; transform: translateX(-50%); z-index: 6; }
+  .view-dots button { width: 9px; height: 9px; padding: 0; border-radius: 50%; border: 0; background: var(--line); cursor: pointer; }
+  .view-dots button.on { background: var(--holo); }
 }
 
 /* Pulsanti, note e finestre */

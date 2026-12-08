@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAssistant, type Panel } from '../assistant/AssistantContext';
 import { useAuth } from '../lib/auth';
 import { api, dt } from '../lib/api';
@@ -11,6 +11,29 @@ export default function Assistant() {
   const [text, setText] = useState('');
   const { panel, setPanel, status, reload } = a;
 
+  // Su telefono: swipe verso destra per la chat, verso sinistra per tornare all'ologramma.
+  const [view, setView] = useState<'holo' | 'chat'>('holo');
+  const touch = useRef<{ x: number; y: number } | null>(null);
+  const log = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    document.body.classList.toggle('chat-view', view === 'chat');
+    return () => document.body.classList.remove('chat-view');
+  }, [view]);
+  useEffect(() => {
+    log.current?.scrollTo({ top: log.current.scrollHeight, behavior: 'smooth' });
+  }, [a.lines]);
+  const onTouchStart = (e: React.TouchEvent) => {
+    touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  };
+  const onTouchEnd = (e: React.TouchEvent) => {
+    const t = touch.current;
+    touch.current = null;
+    if (!t) return;
+    const dx = e.changedTouches[0].clientX - t.x;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(e.changedTouches[0].clientY - t.y)) return;
+    setView(dx > 0 ? 'chat' : 'holo');
+  };
+
   const sendText = (e: React.FormEvent) => {
     e.preventDefault();
     if (!text.trim()) return;
@@ -19,15 +42,21 @@ export default function Assistant() {
   };
 
   return (
-    <div className={`stage panel-${panel}`}>
+    <div className={`stage panel-${panel} view-${view}`} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
       <div className="stage-grid" />
 
-      <div className="transcript">
+      <div className="transcript" ref={log}>
+        {!a.lines.length && <div className="muted transcript-empty">Qui trovi quello che vi siete detti.</div>}
         {a.lines.map((l) => (
           <div key={l.id} className={`bubble bubble-${l.role}`}>
             {l.text}
           </div>
         ))}
+      </div>
+
+      <div className="view-dots">
+        <button className={view === 'holo' ? 'on' : ''} onClick={() => setView('holo')} aria-label={name} />
+        <button className={view === 'chat' ? 'on' : ''} onClick={() => setView('chat')} aria-label="Chat" />
       </div>
 
       <div className="dock">

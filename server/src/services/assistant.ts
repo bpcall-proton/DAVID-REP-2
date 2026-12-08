@@ -172,6 +172,7 @@ const DATE_RULES = [
 const AGENDA_RULES = [
   'Agenda: non tirare mai a indovinare. Prima di dire che un orario è libero o occupato usa check_availability (o find_free_slots per proporre orari); prima di dire cosa c’è in agenda usa list_appointments. Se lo strumento dice che non c’è nulla, dillo così com’è: non inventare prenotazioni, orari o dettagli.',
   'Se l’orario chiesto è occupato o fuori orario, dillo e proponi le alternative restituite dallo strumento.',
+  'Sei attiva giorno e notte. L’orario di lavoro vale solo per i clienti che prenotano con il titolare; per gli impegni del titolare (tavolo, cena, visita altrove) non conta. Se l’ora è insolita per quel posto (ristorante alle 10 di mattina, ufficio la sera), controlla con web_search che sia aperto, poi rispondi.',
 ];
 
 const CORRECTION_RULE = 'Quando il titolare ti corregge, scusati in breve, salva subito la regola con remember (kind "regola") senza chiederlo e da quel momento seguila.';
