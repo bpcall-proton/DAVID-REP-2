@@ -6,7 +6,7 @@ import { buildInstructions, toolsFor } from './assistant.js';
 import { canUseVoice, consumeMinutes, getSubscription } from './billing.js';
 import { sendMail } from './mailer.js';
 import { openaiFor, openaiKeyFor, voiceFor } from './openai.js';
-import { activeUsers, allUserSettings, getSettings } from './settings.js';
+import { activeUsers, allUserSettings, getSettings, type UserSettings } from './settings.js';
 import { runTool } from './tools.js';
 import { normalizePhone } from './whatsapp.js';
 import { summarize } from './textAgent.js';
@@ -37,6 +37,10 @@ export async function findUserByNumber(db: DB, dialed: string) {
   return undefined;
 }
 
+/** Le chiamate SIP arrivano nel progetto OpenAI della piattaforma (trunk e webhook): vanno gestite con la sua chiave, non con quella del cliente. */
+const sipKey = (s?: UserSettings) => config.openaiKey || openaiKeyFor(s);
+const sipClient = (s?: UserSettings) => openaiFor(config.openaiKey ? undefined : s);
+
 /** Gestisce l'evento webhook OpenAI `realtime.call.incoming` (chiamata SIP in arrivo dal centralino). */
 export async function handleIncomingCall(db: DB, data: { call_id: string; sip_headers: SipHeader[] }) {
   const headers = data.sip_headers ?? [];
@@ -46,7 +50,7 @@ export async function handleIncomingCall(db: DB, data: { call_id: string; sip_he
   const from = sipNumber(header(headers, 'From'));
   const to = sipNumber(header(headers, 'To'));
   const userId = outbound?.userId ?? (await findUserByNumber(db, to));
-  const client = openaiFor(userId ? await getSettings(db, userId) : undefined);
+  const client = sipClient(userId ? await getSettings(db, userId) : undefined);
   if (!userId || !(await canUseVoice(db, userId))) {
     await client.realtime.calls.reject(data.call_id, { status_code: 486 });
     return { accepted: false };
@@ -75,8 +79,8 @@ export async function handleIncomingCall(db: DB, data: { call_id: string; sip_he
 
 async function attachSideband(db: DB, userId: number, callId: string, rowId: number) {
   const s = await getSettings(db, userId);
-  const apiKey = openaiKeyFor(s);
-  const client = openaiFor(s);
+  const apiKey = sipKey(s);
+  const client = sipClient(s);
   const started = Date.now();
   const transcript: string[] = [];
   const ws = new WebSocket(`wss://api.openai.com/v1/realtime?call_id=${encodeURIComponent(callId)}`, {
