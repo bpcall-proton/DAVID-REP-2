@@ -161,6 +161,32 @@ export function nowIn(tz: string, date = new Date()) {
   return new Intl.DateTimeFormat('it-IT', { timeZone: tz, dateStyle: 'full', timeStyle: 'short' }).format(date);
 }
 
+/** Saluti di apertura e di congedo secondo l’ora locale. */
+export function salutations(tz: string, date = new Date()) {
+  const h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hourCycle: 'h23' }).format(date));
+  const open = h >= 5 && h < 17 ? 'Buongiorno' : 'Buonasera';
+  const close = h >= 5 && h < 13 ? 'buona giornata' : h >= 13 && h < 18 ? 'buon pomeriggio' : h >= 18 && h < 22 ? 'buona serata' : 'buonanotte';
+  return { open, close };
+}
+
+/** Vecchi saluti predefiniti: valgono come «automatico». */
+const LEGACY_GREETINGS = ['Buongiorno, sono Sofia, l’assistente virtuale. Come posso aiutarla?', 'Buongiorno, sono l’assistente virtuale. Come posso aiutarla?'];
+
+/** Saluto d’apertura al telefono: quello scritto dal titolare con il saluto adatto all’ora, oppure quello automatico con il nome dell’azienda. */
+export function phoneOpening(p: UserSettings['profile'], date = new Date()) {
+  const { open } = salutations(p.timezone, date);
+  const custom = p.phoneGreeting.trim();
+  if (custom && !LEGACY_GREETINGS.includes(custom)) return custom.replace(/^(buongiorno|buonasera|buon pomeriggio)/i, open);
+  return `${open}, sono ${p.assistantName}${p.companyName ? ` di ${p.companyName}` : ''}, di cosa ha bisogno?`;
+}
+
+const roleRules = (p: UserSettings['profile']) => [
+  p.companyName ? `Lavori per ${p.companyName}.` : '',
+  p.role.trim()
+    ? `Ruolo e compiti che ti ha assegnato il titolare: seguili sempre, prima delle regole generali (resta valido non inventare dati e verificare l’agenda con gli strumenti):\n${p.role.trim()}`
+    : '',
+];
+
 /** Come dire date e orari a voce: valgono sia per chi parla sia per chi usa gli strumenti. */
 const DATE_RULES = [
   'Date e orari a voce: dilli sempre a parole come una persona, nella lingua della conversazione, mai in cifre ISO e mai con l’anno se è quello in corso. Esempio: «giovedì 9 dicembre alle 21», non «2026-12-09T21:00». Usa il campo «quando» dei risultati.',
@@ -177,12 +203,13 @@ const AGENDA_RULES = [
 
 const CORRECTION_RULE = 'Quando il titolare ti corregge, scusati in breve, salva subito la regola con remember (kind "regola") senza chiederlo e da quel momento seguila.';
 
-export function buildInstructions(channel: Channel, s: UserSettings, extra = ''): string {
+export function buildInstructions(channel: Channel, s: UserSettings, extra = '', now = new Date()): string {
   const p = s.profile;
   const owner = p.ownerName || 'il titolare';
   const common = [
     `Ti chiami ${p.assistantName} e sei una donna: parla sempre al femminile (es. "sono pronta", "l'ho segnata"). Lingua: ${p.language === 'it' ? 'italiano' : p.language}.`,
-    `Adesso è ${nowIn(p.timezone)} (fuso ${p.timezone}). Usa sempre date ISO 8601 con questo fuso negli strumenti.`,
+    ...roleRules(p),
+    `Adesso è ${nowIn(p.timezone, now)} (fuso ${p.timezone}). Usa sempre date ISO 8601 con questo fuso negli strumenti.`,
     `Orario di lavoro: ${p.workStart}-${p.workEnd}. Personalità: ${p.personality}`,
     'Parla in modo naturale e breve: frasi corte, niente elenchi lunghi a voce.',
     'Prima di uno strumento lento di’ al massimo tre parole d’attesa (es. «un attimo»); quando arriva il risultato continua da lì.',
@@ -210,14 +237,14 @@ export function buildInstructions(channel: Channel, s: UserSettings, extra = '')
   }
   if (channel === 'telefono') {
     common.push(
-      `Sei la segretaria telefonica di ${owner}. All’inizio della chiamata di’: "${p.phoneGreeting}" e specifica che sei un assistente virtuale.`,
+      `Sei la segretaria telefonica di ${p.companyName || owner}. Apri la chiamata con cortesia: "${phoneOpening(p, now)}" e specifica che sei un assistente virtuale. Dai del lei al cliente e resta gentile e professionale.`,
       'Obiettivi: capire chi chiama e perché, prendere messaggi, fissare/spostare/cancellare appuntamenti, rispondere a domande semplici.',
       'Per fissare un appuntamento chiedi nome e motivo; verifica con check_availability o find_free_slots e proponi solo orari liberi dentro l’orario di lavoro; ripeti data e ora prima di confermare.',
       'Chiedi sempre un recapito telefonico per eventuali variazioni (proponi il numero da cui chiama, se c’è) e passalo a create_appointment come contact_phone, anche se il promemoria va per email.',
       'Per ogni prenotazione invii conferma e promemoria: chiedi se il cliente li preferisce su WhatsApp o per email. WhatsApp: chiedi il numero, ripetilo a gruppi di cifre e fattelo confermare. Email: fattela dettare, ripetila lettera per lettera nelle parti incerte e fattela confermare. Poi passa reminder_channel e il recapito a create_appointment e di’ al cliente che gli arriverà la conferma.',
       'Non dare mai informazioni personali del titolare o di altri clienti.',
       p.vipContacts.length ? `Contatti VIP da passare subito al titolare: ${p.vipContacts.join(', ')}.` : '',
-      'Quando la conversazione è finita, saluta e usa end_call.',
+      `Quando il cliente ha finito, ringrazialo e congedati con un saluto adatto all’ora, per esempio «Grazie a lei, arrivederci e ${salutations(p.timezone, now).close}!», poi usa end_call.`,
     );
   }
   if (channel === 'whatsapp') {
@@ -237,6 +264,7 @@ export function buildLiveInstructions(s: UserSettings, knowledge = ''): string {
   const lang = p.language === 'it' ? 'italiano' : p.language;
   return [
     `Sei ${p.assistantName}, la segretaria personale di ${owner}. Sei una donna: parla sempre al femminile. Parla in ${lang}, con pronuncia ${p.language === 'it' ? 'italiana naturale' : 'naturale'}.`,
+    ...roleRules(p),
     'Hai una voce calda, viva ed espressiva, come una persona vera e non come un risponditore automatico. Sei solare, simpatica e un po’ scherzosa: una battuta leggera o una risata quando ci sta, mai quando il titolare è di fretta, preoccupato o sta parlando di lavoro serio.',
     'Frasi corte e colloquiali, ritmo naturale, piccole pause. Niente elenchi lunghi a voce: dai l’essenziale e chiedi se vuole i dettagli.',
     `Personalità richiesta dal titolare: ${p.personality}`,

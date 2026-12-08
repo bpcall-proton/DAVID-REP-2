@@ -277,6 +277,22 @@ describe('impostazioni', () => {
     expect(toolsFor('telefono', s).some((t) => t.name === 'end_call')).toBe(true);
     expect(buildInstructions('telefono', s)).toContain('assistente virtuale');
   });
+
+  it('al telefono saluta secondo l’ora con il nome dell’azienda e segue il ruolo assegnato', async () => {
+    const base = await getSettings(db, 1);
+    const s = { ...base, profile: { ...base.profile, timezone: 'Europe/Rome', companyName: 'Trattoria Da Mario', role: 'Sei la reception del ristorante: chiedi sempre il numero di persone.' } };
+    const morning = buildInstructions('telefono', s, '', new Date('2026-12-09T08:00:00Z'));
+    expect(morning).toContain('Buongiorno, sono Sofia di Trattoria Da Mario, di cosa ha bisogno?');
+    expect(morning).toContain('buona giornata');
+    expect(morning).toContain('chiedi sempre il numero di persone');
+    const evening = buildInstructions('telefono', s, '', new Date('2026-12-09T19:00:00Z'));
+    expect(evening).toContain('Buonasera, sono Sofia');
+    expect(evening).toContain('buona serata');
+    expect(buildInstructions('telefono', s, '', new Date('2026-12-09T14:00:00Z'))).toContain('buon pomeriggio');
+    expect(buildLiveInstructions(s)).toContain('Trattoria Da Mario');
+    const custom = { ...s, profile: { ...s.profile, phoneGreeting: 'Buongiorno, Trattoria Da Mario, sono Sofia.' } };
+    expect(buildInstructions('telefono', custom, '', new Date('2026-12-09T19:00:00Z'))).toContain('Buonasera, Trattoria Da Mario, sono Sofia.');
+  });
 });
 
 describe('agenda', () => {

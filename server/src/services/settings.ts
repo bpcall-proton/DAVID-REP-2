@@ -13,6 +13,9 @@ export interface UserSettings {
     timezone: string;
     personality: string;
     phoneGreeting: string;
+    companyName: string;
+    /** Ruolo e compiti assegnati dal titolare (es. reception di un ristorante): Sofia li segue sopra le regole generali. */
+    role: string;
     workStart: string;
     workEnd: string;
     vipContacts: string[];
@@ -96,7 +99,9 @@ export const defaultSettings = (): UserSettings => ({
     language: 'it',
     timezone: 'Europe/Rome',
     personality: 'Calda, espressiva e solare, con una punta di ironia: scherza volentieri col titolare, resta professionale con i clienti. Dai del lei ai clienti e del tu al titolare.',
-    phoneGreeting: 'Buongiorno, sono Sofia, l’assistente virtuale. Come posso aiutarla?',
+    phoneGreeting: '',
+    companyName: '',
+    role: '',
     workStart: '09:00',
     workEnd: '18:00',
     vipContacts: [],
