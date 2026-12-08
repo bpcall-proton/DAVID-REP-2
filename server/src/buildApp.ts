@@ -5,7 +5,8 @@ import fastifyStatic from '@fastify/static';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import type { DB } from './db.js';
+import type { DB } from './store/index.js';
+import type { VerifyIdToken } from './routes/auth.js';
 import { makeAuth } from './auth.js';
 import { authRoutes } from './routes/auth.js';
 import { userRoutes } from './routes/user.js';
@@ -20,7 +21,7 @@ declare module 'fastify' {
   }
 }
 
-export async function buildApp(db: DB) {
+export async function buildApp(db: DB, opts: { verifyIdToken?: VerifyIdToken } = {}) {
   const app = Fastify({ logger: process.env.NODE_ENV === 'test' ? false : { level: 'info' }, bodyLimit: 2 * 1024 * 1024 });
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
     req.rawBody = body as string;
@@ -38,7 +39,7 @@ export async function buildApp(db: DB) {
     if (!config.cronSecret || req.headers.authorization !== `Bearer ${config.cronSecret}`) return reply.code(401).send({ error: 'Non autorizzato' });
     return runScheduledOnce(db);
   });
-  await app.register(authRoutes(db), { prefix: '/api/auth' });
+  await app.register(authRoutes(db, opts.verifyIdToken), { prefix: '/api/auth' });
   await app.register(userRoutes(db, auth), { prefix: '/api' });
   await app.register(adminRoutes(db, auth), { prefix: '/api/admin' });
   await app.register(webhookRoutes(db), { prefix: '/api/webhooks' });

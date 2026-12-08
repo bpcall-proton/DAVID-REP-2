@@ -1,8 +1,8 @@
 import { SignJWT, jwtVerify } from 'jose';
-import type { DB } from '../db.js';
+import { find, updateWhere, withDefaults, type DB } from '../store/index.js';
 import { config } from '../config.js';
 import { getAppointment, zonedToUtc, type Appointment } from './agenda.js';
-import { getSettings, saveSettings, type UserSettings } from './settings.js';
+import { activeUsers, getSettings, saveSettings, type UserSettings } from './settings.js';
 
 const AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN = 'https://oauth2.googleapis.com/token';
@@ -57,21 +57,21 @@ export async function handleCallback(db: DB, code: string, state: string): Promi
   const t = await tokenRequest({ code, grant_type: 'authorization_code', redirect_uri: redirectUri() });
   const email = t.id_token ? (JSON.parse(Buffer.from(t.id_token.split('.')[1], 'base64url').toString()).email as string) : '';
   if (purpose === 'drive') {
-    const prevDrive = getSettings(db, userId).integrations.driveRefreshToken;
-    saveSettings(db, userId, { integrations: { driveRefreshToken: t.refresh_token || prevDrive, driveEmail: email, driveFolderId: '' } });
+    const prevDrive = (await getSettings(db, userId)).integrations.driveRefreshToken;
+    await saveSettings(db, userId, { integrations: { driveRefreshToken: t.refresh_token || prevDrive, driveEmail: email, driveFolderId: '' } });
     return { userId, purpose };
   }
-  const prev = getSettings(db, userId).integrations.googleRefreshToken;
-  saveSettings(db, userId, {
+  const prev = (await getSettings(db, userId)).integrations.googleRefreshToken;
+  await saveSettings(db, userId, {
     integrations: { googleRefreshToken: t.refresh_token || prev, googleEmail: email, googleCalendarId: 'primary', googleLastSync: '' },
   });
-  void syncCalendar(db, userId).catch(() => undefined);
+  await syncCalendar(db, userId).catch(() => undefined);
   return { userId, purpose };
 }
 
-export function disconnectGoogle(db: DB, userId: number) {
-  saveSettings(db, userId, { integrations: { googleRefreshToken: '', googleEmail: '', googleLastSync: '' } });
-  db.prepare('UPDATE appointments SET google_event_id = NULL WHERE user_id = ?').run(userId);
+export async function disconnectGoogle(db: DB, userId: number) {
+  await saveSettings(db, userId, { integrations: { googleRefreshToken: '', googleEmail: '', googleLastSync: '' } });
+  await updateWhere(db, 'appointments', { where: { user_id: userId }, filter: (a) => Boolean(a.google_event_id) }, { google_event_id: null });
 }
 
 const tokens = new Map<number, { token: string; exp: number }>();
@@ -124,28 +124,28 @@ function toGoogle(a: Appointment, tz: string) {
 
 /** Invia a Google un appuntamento creato o modificato in David. */
 export async function pushAppointment(db: DB, userId: number, id: number) {
-  const s = getSettings(db, userId);
+  const s = await getSettings(db, userId);
   if (!googleAvailable() || !googleConnected(s)) return;
-  const a = getAppointment(db, userId, id);
+  const a = await getAppointment(db, userId, id);
   if (!a) return;
   const body = JSON.stringify(toGoogle(a, s.profile.timezone));
   if (a.google_event_id) {
     await gcal(userId, s, `${calPath(s)}/${encodeURIComponent(a.google_event_id)}`, { method: 'PATCH', body });
   } else {
     const ev = await gcal<GEvent>(userId, s, calPath(s), { method: 'POST', body });
-    db.prepare('UPDATE appointments SET google_event_id = ? WHERE id = ?').run(ev.id, id);
+    await db.update('appointments', id, { google_event_id: ev.id });
   }
 }
 
 export async function deleteRemote(db: DB, userId: number, googleEventId: string | null | undefined) {
-  const s = getSettings(db, userId);
+  const s = await getSettings(db, userId);
   if (!googleEventId || !googleAvailable() || !googleConnected(s)) return;
   await gcal(userId, s, `${calPath(s)}/${encodeURIComponent(googleEventId)}`, { method: 'DELETE' });
 }
 
-/** Non blocca la risposta: gli errori di rete vengono ignorati e recuperati alla prossima sincronizzazione. */
-export const afterChange = (db: DB, userId: number, id: number) => void pushAppointment(db, userId, id).catch(() => undefined);
-export const afterDelete = (db: DB, userId: number, googleEventId?: string | null) => void deleteRemote(db, userId, googleEventId).catch(() => undefined);
+/** Gli errori di rete vengono ignorati e recuperati alla prossima sincronizzazione. */
+export const afterChange = (db: DB, userId: number, id: number) => pushAppointment(db, userId, id).catch(() => undefined);
+export const afterDelete = (db: DB, userId: number, googleEventId?: string | null) => deleteRemote(db, userId, googleEventId).catch(() => undefined);
 
 /**
  * Sincronizzazione bidirezionale:
@@ -154,7 +154,7 @@ export const afterDelete = (db: DB, userId: number, googleEventId?: string | nul
  * - gli appuntamenti nati in David e non ancora su Google vengono inviati.
  */
 export async function syncCalendar(db: DB, userId: number, now = new Date()) {
-  const s = getSettings(db, userId);
+  const s = await getSettings(db, userId);
   if (!googleAvailable()) throw new Error('Google Calendar non è attivo sulla piattaforma (manca GOOGLE_CLIENT_ID).');
   if (!googleConnected(s)) throw new Error('Collega prima il tuo Google Calendar.');
   const tz = s.profile.timezone;
@@ -178,63 +178,63 @@ export async function syncCalendar(db: DB, userId: number, now = new Date()) {
 
   const instant = (t: { dateTime?: string; date?: string } | undefined) =>
     t?.dateTime ? new Date(t.dateTime).toISOString() : t?.date ? zonedToUtc(t.date, '00:00', tz).toISOString() : null;
-  const find = db.prepare('SELECT id FROM appointments WHERE user_id = ? AND google_event_id = ?');
-  const insert = db.prepare(
-    `INSERT INTO appointments (user_id, title, starts_at, ends_at, notes, location, all_day, color, source, google_event_id, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'google', ?, ?)`,
-  );
-  const update = db.prepare(
-    `UPDATE appointments SET title = ?, starts_at = ?, ends_at = ?, notes = ?, location = ?, all_day = ?, color = ?, updated_at = ?,
-     reminded_24h = CASE WHEN starts_at = ? THEN reminded_24h ELSE 0 END, reminded_1h = CASE WHEN starts_at = ? THEN reminded_1h ELSE 0 END
-     WHERE id = ?`,
-  );
-  const del = db.prepare('DELETE FROM appointments WHERE user_id = ? AND google_event_id = ?');
+  const mine = await find<Appointment>(db, 'appointments', { where: { user_id: userId } });
+  const byEvent = new Map(mine.filter((x) => x.google_event_id).map((x) => [x.google_event_id!, x]));
   const seen = new Set<string>();
   let imported = 0;
   let removed = 0;
-  db.transaction(() => {
-    for (const e of events) {
-      const row = find.get(userId, e.id) as { id: number } | undefined;
-      if (e.status === 'cancelled') {
-        if (row) removed += del.run(userId, e.id).changes;
-        continue;
+  for (const e of events) {
+    const row = byEvent.get(e.id);
+    if (e.status === 'cancelled') {
+      if (row) {
+        await db.remove('appointments', row.id);
+        byEvent.delete(e.id);
+        removed++;
       }
-      const start = instant(e.start);
-      const end = instant(e.end);
-      if (!start || !end) continue;
-      seen.add(e.id);
-      const allDay = e.start?.date ? 1 : 0;
-      const vals = [e.summary || '(senza titolo)', start, end, e.description ?? null, e.location ?? null, allDay, e.colorId ?? null, e.updated ?? now.toISOString()] as const;
-      if (row) update.run(...vals, start, start, row.id);
-      else {
-        insert.run(userId, vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], e.id, vals[7]);
-        imported++;
-      }
+      continue;
     }
-    // Eventi collegati a Google ma non più presenti nella finestra: cancellati su Google
-    const linked = db
-      .prepare('SELECT id, google_event_id FROM appointments WHERE user_id = ? AND google_event_id IS NOT NULL AND starts_at >= ? AND starts_at < ?')
-      .all(userId, timeMin.toISOString(), timeMax.toISOString()) as Array<{ id: number; google_event_id: string }>;
-    for (const l of linked) if (!seen.has(l.google_event_id)) removed += db.prepare('DELETE FROM appointments WHERE id = ?').run(l.id).changes;
-  })();
+    const start = instant(e.start);
+    const end = instant(e.end);
+    if (!start || !end) continue;
+    seen.add(e.id);
+    const vals = {
+      title: e.summary || '(senza titolo)',
+      starts_at: start,
+      ends_at: end,
+      notes: e.description ?? null,
+      location: e.location ?? null,
+      all_day: e.start?.date ? 1 : 0,
+      color: e.colorId ?? null,
+      updated_at: e.updated ?? now.toISOString(),
+    };
+    if (row) await db.update('appointments', row.id, row.starts_at === start ? vals : { ...vals, reminded_24h: 0, reminded_1h: 0 });
+    else {
+      const id = await db.insert('appointments', withDefaults('appointments', { user_id: userId, ...vals, source: 'google', google_event_id: e.id }));
+      byEvent.set(e.id, { ...vals, id, user_id: userId, google_event_id: e.id } as Appointment);
+      imported++;
+    }
+  }
+  // Eventi collegati a Google ma non più presenti nella finestra: cancellati su Google
+  for (const l of mine)
+    if (l.google_event_id && byEvent.has(l.google_event_id) && l.starts_at >= timeMin.toISOString() && l.starts_at < timeMax.toISOString() && !seen.has(l.google_event_id)) {
+      await db.remove('appointments', l.id);
+      removed++;
+    }
 
-  const local = db
-    .prepare('SELECT id FROM appointments WHERE user_id = ? AND google_event_id IS NULL AND ends_at > ?')
-    .all(userId, timeMin.toISOString()) as Array<{ id: number }>;
+  const local = mine.filter((x) => !x.google_event_id && x.ends_at > timeMin.toISOString());
   let exported = 0;
   for (const l of local) {
     await pushAppointment(db, userId, l.id);
     exported++;
   }
-  saveSettings(db, userId, { integrations: { googleLastSync: now.toISOString() } });
+  await saveSettings(db, userId, { integrations: { googleLastSync: now.toISOString() } });
   return { imported, updated: events.length - imported, removed, exported, lastSync: now.toISOString() };
 }
 
 export async function syncAllCalendars(db: DB) {
   if (!googleAvailable()) return;
-  const rows = db.prepare("SELECT id FROM users WHERE status = 'active'").all() as Array<{ id: number }>;
-  for (const r of rows) {
-    if (!googleConnected(getSettings(db, r.id))) continue;
+  for (const r of await activeUsers(db)) {
+    if (!googleConnected(await getSettings(db, r.id))) continue;
     await syncCalendar(db, r.id).catch(() => undefined);
   }
 }

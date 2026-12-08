@@ -2,7 +2,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import Stripe from 'stripe';
 import { z } from 'zod';
-import type { DB } from '../db.js';
+import { find, kvDelete, kvGet, kvSet, type DB } from '../store/index.js';
 import { config } from '../config.js';
 import { buildInstructions, toolsFor } from '../services/assistant.js';
 import { cancelAppointment, createAppointment, listAppointments, updateAppointment } from '../services/agenda.js';
@@ -18,13 +18,15 @@ import { learnFromConversation, ownerKnowledge } from '../services/memory.js';
 
 type Guard = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 
-const voiceSessions = new Map<string, { userId: number; lastBeat: number }>();
+/** Sessioni vocali aperte: condivise tra le istanze del server, scadono dopo 15 minuti senza battito. */
+const VOICE_TTL = 15 * 60000;
+type VoiceSession = { userId: number; lastBeat: number };
 
-export function billVoice(db: DB, sessionId: string, userId: number, now = Date.now()) {
-  const v = voiceSessions.get(sessionId);
+export async function billVoice(db: DB, sessionId: string, userId: number, now = Date.now()) {
+  const v = await kvGet<VoiceSession>(db, `voice:${sessionId}`);
   if (!v || v.userId !== userId) return null;
   const seconds = Math.min(90, Math.max(0, (now - v.lastBeat) / 1000));
-  v.lastBeat = now;
+  await kvSet(db, `voice:${sessionId}`, { ...v, lastBeat: now }, VOICE_TTL);
   return consumeMinutes(db, userId, seconds, 'voce');
 }
 
@@ -35,19 +37,19 @@ export const userRoutes =
     const uid = (req: FastifyRequest) => req.user!.id;
 
     app.get('/me', async (req) => {
-      const s = getPublicSettings(db, uid(req));
-      return { user: req.user, subscription: getSubscription(db, uid(req)), profile: s.profile, engineMode: s.engine.mode };
+      const s = await getPublicSettings(db, uid(req));
+      return { user: req.user, subscription: await getSubscription(db, uid(req)), profile: s.profile, engineMode: s.engine.mode };
     });
 
     // ---- Pagina Servizio ----
     app.get('/service', async (req) => {
-      const sub = getSubscription(db, uid(req));
+      const sub = await getSubscription(db, uid(req));
       return {
         subscription: sub,
-        plan: sub.plan_id ? db.prepare('SELECT * FROM plans WHERE id = ?').get(sub.plan_id) : null,
-        plans: db.prepare('SELECT * FROM plans WHERE active = 1 ORDER BY price_cents').all(),
+        plan: sub.plan_id ? ((await db.get('plans', sub.plan_id)) ?? null) : null,
+        plans: await find(db, 'plans', { where: { active: 1 }, order: [['price_cents', 'asc']] }),
         packs: PACKS,
-        transactions: db.prepare('SELECT * FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 50').all(uid(req)),
+        transactions: await find(db, 'transactions', { where: { user_id: uid(req) }, order: [['id', 'desc']], limit: 50 }),
         demoPayments: config.demoPayments,
       };
     });
@@ -56,13 +58,13 @@ export const userRoutes =
       const body = z.object({ type: z.enum(['plan', 'pack']), id: z.string() }).parse(req.body);
       const item =
         body.type === 'plan'
-          ? (db.prepare('SELECT * FROM plans WHERE id = ? AND active = 1').get(body.id) as Plan | undefined)
+          ? ((await find<Plan>(db, 'plans', { where: { id: body.id, active: 1 } }))[0] as Plan | undefined)
           : PACKS.find((p) => p.id === body.id);
       if (!item) return reply.code(404).send({ error: 'Prodotto non trovato' });
       if (config.demoPayments) {
         const ref = `demo_${randomUUID()}`;
-        if (body.type === 'plan') activatePlan(db, uid(req), body.id, ref);
-        else applyPack(db, uid(req), body.id, ref);
+        if (body.type === 'plan') await activatePlan(db, uid(req), body.id, ref);
+        else await applyPack(db, uid(req), body.id, ref);
         return { ok: true, demo: true };
       }
       if (!config.stripeKey) return reply.code(503).send({ error: 'Pagamenti non configurati' });
@@ -80,7 +82,8 @@ export const userRoutes =
 
     app.post('/service/auto-renew', async (req) => {
       const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body);
-      db.prepare('UPDATE subscriptions SET auto_renew = ? WHERE user_id = ?').run(enabled ? 1 : 0, uid(req));
+      await getSubscription(db, uid(req));
+      await db.update('subscriptions', uid(req), { auto_renew: enabled ? 1 : 0 });
       return getSubscription(db, uid(req));
     });
 
@@ -90,9 +93,9 @@ export const userRoutes =
       const patch = (req.body ?? {}) as { integrations?: Record<string, unknown> };
       // Campi gestiti solo dal server (collegamento Google, ultime sincronizzazioni)
       for (const k of ['googleEmail', 'googleRefreshToken', 'googleLastSync', 'mailLastSync', 'driveEmail', 'driveRefreshToken', 'driveFolderId', 'driveLastBackup']) delete patch.integrations?.[k];
-      const saved = saveSettings(db, uid(req), patch);
+      const saved = await saveSettings(db, uid(req), patch);
       const phone = saved.integrations.sipNumber || saved.integrations.twilioFromNumber;
-      if (phone) db.prepare('UPDATE users SET phone_number = ? WHERE id = ?').run(phone, uid(req));
+      if (phone) await db.update('users', uid(req), { phone_number: phone });
       return saved;
     });
 
@@ -105,9 +108,9 @@ export const userRoutes =
     });
     app.post('/appointments', async (req, reply) => {
       try {
-        const r = createAppointment(db, uid(req), { ...(req.body as any), source: 'manuale' });
+        const r = await createAppointment(db, uid(req), { ...(req.body as any), source: 'manuale' });
         if (!r.ok) return reply.code(409).send(r);
-        afterChange(db, uid(req), r.appointment.id);
+        await afterChange(db, uid(req), r.appointment.id);
         return r.appointment;
       } catch (e) {
         return reply.code(400).send({ error: (e as Error).message });
@@ -115,23 +118,23 @@ export const userRoutes =
     });
     app.patch('/appointments/:id', async (req, reply) => {
       try {
-        const r = updateAppointment(db, uid(req), Number((req.params as { id: string }).id), req.body as any);
+        const r = await updateAppointment(db, uid(req), Number((req.params as { id: string }).id), req.body as any);
         if (!r.ok) return reply.code(409).send(r);
-        afterChange(db, uid(req), r.appointment.id);
+        await afterChange(db, uid(req), r.appointment.id);
         return r.appointment;
       } catch (e) {
         return reply.code(400).send({ error: (e as Error).message });
       }
     });
     app.delete('/appointments/:id', async (req) => {
-      const { googleEventId, ...r } = cancelAppointment(db, uid(req), Number((req.params as { id: string }).id));
-      if (r.ok) afterDelete(db, uid(req), googleEventId);
+      const { googleEventId, ...r } = await cancelAppointment(db, uid(req), Number((req.params as { id: string }).id));
+      if (r.ok) await afterDelete(db, uid(req), googleEventId);
       return r;
     });
 
     // ---- Google Calendar ----
     app.get('/google/status', async (req) => {
-      const i = getSettings(db, uid(req)).integrations;
+      const i = (await getSettings(db, uid(req))).integrations;
       return { available: googleAvailable(), connected: Boolean(i.googleRefreshToken), email: i.googleEmail, lastSync: i.googleLastSync };
     });
     app.post('/google/connect', async (req, reply) => {
@@ -146,14 +149,14 @@ export const userRoutes =
       }
     });
     app.delete('/google', async (req) => {
-      disconnectGoogle(db, uid(req));
+      await disconnectGoogle(db, uid(req));
       return { ok: true };
     });
 
     // ---- Google Drive (backup dei dati personali) ----
     const driveError = (reply: FastifyReply, e: unknown) => reply.code(400).send({ error: (e as Error).message });
     app.get('/drive/status', async (req) => {
-      const s = getSettings(db, uid(req));
+      const s = await getSettings(db, uid(req));
       const i = s.integrations;
       return { available: googleAvailable(), connected: Boolean(i.driveRefreshToken), email: i.driveEmail, lastBackup: i.driveLastBackup, auto: s.automations.driveAutoBackup };
     });
@@ -168,19 +171,19 @@ export const userRoutes =
       return restoreBackup(db, uid(req), fileId).catch((e) => driveError(reply, e));
     });
     app.delete('/drive', async (req) => {
-      disconnectDrive(db, uid(req));
+      await disconnectDrive(db, uid(req));
       return { ok: true };
     });
 
     // ---- Posta (IMAP + SMTP) ----
     app.get('/mail', async (req) => {
       const q = req.query as { folder?: Folder; q?: string };
-      const s = getSettings(db, uid(req));
+      const s = await getSettings(db, uid(req));
       const folder: Folder = q.folder === 'sent' ? 'sent' : 'inbox';
-      return { configured: Boolean(imapConfig(s)), lastSync: s.integrations.mailLastSync, emails: listEmails(db, uid(req), folder, q.q ?? '') };
+      return { configured: Boolean(imapConfig(s)), lastSync: s.integrations.mailLastSync, emails: await listEmails(db, uid(req), folder, q.q ?? '') };
     });
     app.get('/mail/:id', async (req, reply) => {
-      const e = getEmail(db, uid(req), Number((req.params as { id: string }).id));
+      const e = await getEmail(db, uid(req), Number((req.params as { id: string }).id));
       if (!e) return reply.code(404).send({ error: 'Email non trovata' });
       void markSeen(db, uid(req), e).catch(() => undefined);
       return { ...e, seen: 1, attachments: e.attachments ? JSON.parse(e.attachments) : [] };
@@ -203,29 +206,33 @@ export const userRoutes =
     });
 
     // ---- WhatsApp ----
-    app.get('/whatsapp/chats', async (req) => ({ configured: whatsappConfigured(getSettings(db, uid(req))), chats: listChats(db, uid(req)) }));
+    app.get('/whatsapp/chats', async (req) => ({ configured: whatsappConfigured(await getSettings(db, uid(req))), chats: await listChats(db, uid(req)) }));
     app.get('/whatsapp/chats/:phone', async (req) => chatMessages(db, uid(req), (req.params as { phone: string }).phone));
     app.post('/whatsapp/chats/:phone', async (req, reply) => {
       const text = String((req.body as { text?: string })?.text ?? '').trim();
       if (!text) return reply.code(400).send({ error: 'Messaggio vuoto' });
       try {
-        await sendChatMessage(db, uid(req), getSettings(db, uid(req)), (req.params as { phone: string }).phone, text);
+        await sendChatMessage(db, uid(req), await getSettings(db, uid(req)), (req.params as { phone: string }).phone, text);
         return { ok: true };
       } catch (e) {
         return reply.code(400).send({ error: (e as Error).message });
       }
     });
 
-    app.get('/messages', async (req) => db.prepare('SELECT * FROM messages WHERE user_id = ? ORDER BY id DESC LIMIT 100').all(uid(req)));
-    app.get('/calls', async (req) => db.prepare('SELECT * FROM calls WHERE user_id = ? ORDER BY id DESC LIMIT 50').all(uid(req)));
-    app.get('/tasks', async (req) => db.prepare('SELECT * FROM tasks WHERE user_id = ? ORDER BY id DESC LIMIT 50').all(uid(req)));
-    app.get('/memories', async (req) => db.prepare('SELECT * FROM memories WHERE user_id = ? ORDER BY id DESC').all(uid(req)));
+    const latest = (t: 'messages' | 'calls' | 'tasks' | 'memories', req: FastifyRequest, limit?: number) =>
+      find(db, t, { where: { user_id: uid(req) }, order: [['id', 'desc']], limit });
+    app.get('/messages', async (req) => latest('messages', req, 100));
+    app.get('/calls', async (req) => latest('calls', req, 50));
+    app.get('/tasks', async (req) => latest('tasks', req, 50));
+    app.get('/memories', async (req) => latest('memories', req));
     app.delete('/memories', async (req) => {
-      db.prepare('DELETE FROM memories WHERE user_id = ?').run(uid(req));
+      await db.removeWhere('memories', { user_id: uid(req) });
       return { ok: true };
     });
     app.delete('/memories/:id', async (req) => {
-      db.prepare('DELETE FROM memories WHERE id = ? AND user_id = ?').run(Number((req.params as { id: string }).id), uid(req));
+      const id = Number((req.params as { id: string }).id);
+      const m = await db.get('memories', id);
+      if (m?.user_id === uid(req)) await db.remove('memories', id);
       return { ok: true };
     });
     /** Fine conversazione personale: Sofia impara preferenze e abitudini in background. */
@@ -238,15 +245,15 @@ export const userRoutes =
 
     // ---- Voce in tempo reale (GPT Realtime via WebRTC) ----
     app.post('/realtime/session', async (req, reply) => {
-      if (!canUseVoice(db, uid(req))) return reply.code(402).send({ error: 'Minuti esauriti: rinnova o ricarica dalla Pagina Servizio.' });
-      const s = getSettings(db, uid(req));
+      if (!(await canUseVoice(db, uid(req)))) return reply.code(402).send({ error: 'Minuti esauriti: rinnova o ricarica dalla Pagina Servizio.' });
+      const s = await getSettings(db, uid(req));
       const client = openaiFor(s);
       const secret = await client.realtime.clientSecrets.create({
         expires_after: { anchor: 'created_at', seconds: 600 },
         session: {
           type: 'realtime',
           model: config.realtimeModel,
-          instructions: buildInstructions('web', s, ownerKnowledge(db, uid(req))),
+          instructions: buildInstructions('web', s, await ownerKnowledge(db, uid(req))),
           audio: {
             input: { transcription: { model: 'gpt-4o-mini-transcribe' }, turn_detection: { type: 'semantic_vad' } },
             output: { voice: voiceFor(s) as any },
@@ -255,15 +262,15 @@ export const userRoutes =
         },
       });
       const sessionId = randomUUID();
-      voiceSessions.set(sessionId, { userId: uid(req), lastBeat: Date.now() });
-      return { clientSecret: secret.value, model: config.realtimeModel, sessionId, minutesLeft: getSubscription(db, uid(req)).minutes_left };
+      await kvSet(db, `voice:${sessionId}`, { userId: uid(req), lastBeat: Date.now() }, VOICE_TTL);
+      return { clientSecret: secret.value, model: config.realtimeModel, sessionId, minutesLeft: (await getSubscription(db, uid(req))).minutes_left };
     });
 
     app.post('/realtime/heartbeat', async (req) => {
       const { sessionId, end } = z.object({ sessionId: z.string(), end: z.boolean().optional() }).parse(req.body);
-      const sub = billVoice(db, sessionId, uid(req));
-      if (end) voiceSessions.delete(sessionId);
-      const minutesLeft = sub?.minutes_left ?? getSubscription(db, uid(req)).minutes_left;
+      const sub = await billVoice(db, sessionId, uid(req));
+      if (end) await kvDelete(db, `voice:${sessionId}`);
+      const minutesLeft = sub?.minutes_left ?? (await getSubscription(db, uid(req))).minutes_left;
       return { minutesLeft, stop: minutesLeft <= 0 };
     });
 

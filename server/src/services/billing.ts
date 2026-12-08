@@ -1,4 +1,4 @@
-import type { DB } from '../db.js';
+import { find, withDefaults, type DB } from '../store/index.js';
 
 export const PACKS = [
   { id: 'min30', kind: 'minutes' as const, name: '+30 minuti', price_cents: 900, amount: 30 },
@@ -41,11 +41,11 @@ export interface Subscription {
   status: string;
 }
 
-export function getSubscription(db: DB, userId: number): Subscription {
-  let sub = db.prepare('SELECT * FROM subscriptions WHERE user_id = ?').get(userId) as Subscription | undefined;
+export async function getSubscription(db: DB, userId: number): Promise<Subscription> {
+  let sub = (await db.get('subscriptions', userId)) as Subscription | undefined;
   if (!sub) {
-    db.prepare('INSERT INTO subscriptions (user_id) VALUES (?)').run(userId);
-    sub = db.prepare('SELECT * FROM subscriptions WHERE user_id = ?').get(userId) as Subscription;
+    await db.put('subscriptions', userId, withDefaults('subscriptions', { user_id: userId }));
+    sub = (await db.get('subscriptions', userId)) as Subscription;
   }
   return sub;
 }
@@ -55,115 +55,113 @@ function addDays(iso: string | null, days: number, now = new Date()) {
   return new Date(base.getTime() + days * 86400000).toISOString();
 }
 
-export function activatePlan(db: DB, userId: number, planId: string, externalId?: string, now = new Date()) {
-  const plan = db.prepare('SELECT * FROM plans WHERE id = ?').get(planId) as Plan | undefined;
-  if (!plan) throw new Error('Piano inesistente');
-  const sub = getSubscription(db, userId);
-  const tx = db.transaction(() => {
-    const inserted = db
-      .prepare(
-        "INSERT OR IGNORE INTO transactions (user_id, kind, description, amount_cents, minutes, credits, external_id) VALUES (?, 'subscription', ?, ?, ?, ?, ?)",
-      )
-      .run(userId, `Piano ${plan.name}`, plan.price_cents, plan.minutes, plan.ai_credits, externalId ?? null);
-    if (inserted.changes === 0) return false;
-    db.prepare(
-      "UPDATE subscriptions SET plan_id = ?, minutes_left = minutes_left + ?, credits_left = credits_left + ?, renews_at = ?, status = 'active' WHERE user_id = ?",
-    ).run(plan.id, plan.minutes, plan.ai_credits, addDays(sub.plan_id === plan.id ? sub.renews_at : null, plan.period_days, now), userId);
-    return true;
-  });
-  return tx();
-}
-
-export function applyPack(db: DB, userId: number, packId: string, externalId?: string) {
-  const pack = PACKS.find((p) => p.id === packId);
-  if (!pack) throw new Error('Pacchetto inesistente');
-  getSubscription(db, userId);
-  const tx = db.transaction(() => {
-    const kind = pack.kind === 'minutes' ? 'topup_minutes' : 'topup_ai';
-    const inserted = db
-      .prepare(
-        'INSERT OR IGNORE INTO transactions (user_id, kind, description, amount_cents, minutes, credits, external_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      )
-      .run(userId, kind, pack.name, pack.price_cents, pack.kind === 'minutes' ? pack.amount : 0, pack.kind === 'credits' ? pack.amount : 0, externalId ?? null);
-    if (inserted.changes === 0) return false;
-    const col = pack.kind === 'minutes' ? 'minutes_left' : 'credits_left';
-    db.prepare(`UPDATE subscriptions SET ${col} = ${col} + ? WHERE user_id = ?`).run(pack.amount, userId);
-    return true;
-  });
-  return tx();
-}
-
-export function adminCredit(db: DB, userId: number, minutes: number, credits: number, note: string) {
-  getSubscription(db, userId);
-  db.prepare("INSERT INTO transactions (user_id, kind, description, minutes, credits) VALUES (?, 'admin_credit', ?, ?, ?)").run(
-    userId,
-    note || 'Accredito amministratore',
-    minutes,
-    credits,
-  );
-  db.prepare('UPDATE subscriptions SET minutes_left = MAX(0, minutes_left + ?), credits_left = MAX(0, credits_left + ?) WHERE user_id = ?').run(
-    minutes,
-    credits,
-    userId,
-  );
-}
-
-export function consumeMinutes(db: DB, userId: number, seconds: number, channel: 'voce' | 'telefono') {
-  if (seconds <= 0) return getSubscription(db, userId);
-  const minutes = Math.round((seconds / 60) * 100) / 100;
-  db.prepare(
-    "INSERT INTO transactions (user_id, kind, description, minutes, provider_cost_cents) VALUES (?, 'usage_minutes', ?, ?, ?)",
-  ).run(userId, channel === 'telefono' ? 'Telefonata' : 'Conversazione vocale', -minutes, minutes * PROVIDER_CENTS_PER_MINUTE);
-  db.prepare('UPDATE subscriptions SET minutes_left = MAX(0, minutes_left - ?) WHERE user_id = ?').run(minutes, userId);
-  return getSubscription(db, userId);
-}
-
-export function consumeCredits(db: DB, userId: number, credits: number, description: string) {
-  if (credits <= 0) return true;
-  const sub = getSubscription(db, userId);
-  if (sub.credits_left < credits) return false;
-  db.prepare("INSERT INTO transactions (user_id, kind, description, credits, provider_cost_cents) VALUES (?, 'usage_ai', ?, ?, ?)").run(
-    userId,
-    description,
-    -credits,
-    credits * PROVIDER_CENTS_PER_CREDIT,
-  );
-  db.prepare('UPDATE subscriptions SET credits_left = MAX(0, credits_left - ?) WHERE user_id = ?').run(credits, userId);
+/** Registra un movimento; con un id esterno (pagamento Stripe) lo registra una sola volta. */
+async function addTransaction(db: DB, row: Record<string, unknown>) {
+  if (row.external_id && !(await db.claim(`tx:${row.external_id}`))) return false;
+  await db.insert('transactions', withDefaults('transactions', row));
   return true;
 }
 
-export function canUseVoice(db: DB, userId: number) {
-  const sub = getSubscription(db, userId);
+export async function activatePlan(db: DB, userId: number, planId: string, externalId?: string, now = new Date()) {
+  const plan = (await db.get('plans', planId)) as Plan | undefined;
+  if (!plan) throw new Error('Piano inesistente');
+  const sub = await getSubscription(db, userId);
+  const ok = await addTransaction(db, {
+    user_id: userId,
+    kind: 'subscription',
+    description: `Piano ${plan.name}`,
+    amount_cents: plan.price_cents,
+    minutes: plan.minutes,
+    credits: plan.ai_credits,
+    external_id: externalId ?? null,
+  });
+  if (!ok) return false;
+  await db.adjust('subscriptions', userId, { minutes_left: plan.minutes, credits_left: plan.ai_credits });
+  await db.update('subscriptions', userId, { plan_id: plan.id, renews_at: addDays(sub.plan_id === plan.id ? sub.renews_at : null, plan.period_days, now), status: 'active' });
+  return true;
+}
+
+export async function applyPack(db: DB, userId: number, packId: string, externalId?: string) {
+  const pack = PACKS.find((p) => p.id === packId);
+  if (!pack) throw new Error('Pacchetto inesistente');
+  await getSubscription(db, userId);
+  const ok = await addTransaction(db, {
+    user_id: userId,
+    kind: pack.kind === 'minutes' ? 'topup_minutes' : 'topup_ai',
+    description: pack.name,
+    amount_cents: pack.price_cents,
+    minutes: pack.kind === 'minutes' ? pack.amount : 0,
+    credits: pack.kind === 'credits' ? pack.amount : 0,
+    external_id: externalId ?? null,
+  });
+  if (!ok) return false;
+  await db.adjust('subscriptions', userId, { [pack.kind === 'minutes' ? 'minutes_left' : 'credits_left']: pack.amount });
+  return true;
+}
+
+export async function adminCredit(db: DB, userId: number, minutes: number, credits: number, note: string) {
+  await getSubscription(db, userId);
+  await addTransaction(db, { user_id: userId, kind: 'admin_credit', description: note || 'Accredito amministratore', minutes, credits });
+  await db.adjust('subscriptions', userId, { minutes_left: minutes, credits_left: credits }, 0);
+}
+
+export async function consumeMinutes(db: DB, userId: number, seconds: number, channel: 'voce' | 'telefono') {
+  if (seconds <= 0) return getSubscription(db, userId);
+  const minutes = Math.round((seconds / 60) * 100) / 100;
+  await addTransaction(db, {
+    user_id: userId,
+    kind: 'usage_minutes',
+    description: channel === 'telefono' ? 'Telefonata' : 'Conversazione vocale',
+    minutes: -minutes,
+    provider_cost_cents: minutes * PROVIDER_CENTS_PER_MINUTE,
+  });
+  await db.adjust('subscriptions', userId, { minutes_left: -minutes }, 0);
+  return getSubscription(db, userId);
+}
+
+export async function consumeCredits(db: DB, userId: number, credits: number, description: string) {
+  if (credits <= 0) return true;
+  const sub = await getSubscription(db, userId);
+  if (sub.credits_left < credits) return false;
+  await addTransaction(db, { user_id: userId, kind: 'usage_ai', description, credits: -credits, provider_cost_cents: credits * PROVIDER_CENTS_PER_CREDIT });
+  await db.adjust('subscriptions', userId, { credits_left: -credits }, 0);
+  return true;
+}
+
+export async function canUseVoice(db: DB, userId: number) {
+  const sub = await getSubscription(db, userId);
   return sub.minutes_left > 0 && sub.status !== 'expired';
 }
 
-/** Scadenza piani: con rinnovo automatico in modalità demo il piano si rinnova, altrimenti passa a "scaduto". */
-export function expireSubscriptions(db: DB, now = new Date()) {
-  const due = db
-    .prepare("SELECT * FROM subscriptions WHERE status = 'active' AND renews_at IS NOT NULL AND renews_at <= ?")
-    .all(now.toISOString()) as Subscription[];
-  for (const s of due) db.prepare("UPDATE subscriptions SET status = 'expired' WHERE user_id = ?").run(s.user_id);
+/** Scadenza piani: a fine periodo il piano passa a "scaduto". */
+export async function expireSubscriptions(db: DB, now = new Date()) {
+  const due = await find<Subscription>(db, 'subscriptions', { where: { status: 'active' }, filter: (s) => Boolean(s.renews_at) && s.renews_at <= now.toISOString() });
+  for (const s of due) await db.update('subscriptions', s.user_id, { status: 'expired' });
   return due.length;
 }
 
-export function userEconomics(db: DB, userId: number) {
-  return db
-    .prepare(
-      `SELECT
-        COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents END), 0) AS revenue_cents,
-        COALESCE(SUM(provider_cost_cents), 0) AS provider_cost_cents,
-        COALESCE(-SUM(CASE WHEN kind = 'usage_minutes' THEN minutes END), 0) AS minutes_used,
-        COALESCE(-SUM(CASE WHEN kind = 'usage_ai' THEN credits END), 0) AS credits_used,
-        COALESCE(SUM(CASE WHEN kind = 'topup_ai' THEN amount_cents END), 0) AS ai_topups_cents,
-        COALESCE(SUM(CASE WHEN kind = 'topup_minutes' THEN amount_cents END), 0) AS minute_topups_cents
-      FROM transactions WHERE user_id = ?`,
-    )
-    .get(userId) as {
-    revenue_cents: number;
-    provider_cost_cents: number;
-    minutes_used: number;
-    credits_used: number;
-    ai_topups_cents: number;
-    minute_topups_cents: number;
-  };
+export interface Economics {
+  revenue_cents: number;
+  provider_cost_cents: number;
+  minutes_used: number;
+  credits_used: number;
+  ai_topups_cents: number;
+  minute_topups_cents: number;
+}
+
+export function economicsOf(rows: Array<{ kind: string; amount_cents: number; provider_cost_cents: number; minutes: number; credits: number }>): Economics {
+  const e: Economics = { revenue_cents: 0, provider_cost_cents: 0, minutes_used: 0, credits_used: 0, ai_topups_cents: 0, minute_topups_cents: 0 };
+  for (const t of rows) {
+    if (t.amount_cents > 0) e.revenue_cents += t.amount_cents;
+    e.provider_cost_cents += t.provider_cost_cents || 0;
+    if (t.kind === 'usage_minutes') e.minutes_used -= t.minutes;
+    if (t.kind === 'usage_ai') e.credits_used -= t.credits;
+    if (t.kind === 'topup_ai') e.ai_topups_cents += t.amount_cents;
+    if (t.kind === 'topup_minutes') e.minute_topups_cents += t.amount_cents;
+  }
+  return e;
+}
+
+export async function userEconomics(db: DB, userId: number) {
+  return economicsOf(await find(db, 'transactions', { where: { user_id: userId } }));
 }

@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { DB } from '../db.js';
-import { adminCredit, getSubscription, userEconomics } from '../services/billing.js';
+import { count, deleteUser, find, sqlTime, withDefaults, type DB } from '../store/index.js';
+import { adminCredit, economicsOf, getSubscription, userEconomics } from '../services/billing.js';
 import { getSettings } from '../services/settings.js';
 
 type Guard = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
@@ -11,54 +11,87 @@ export const adminRoutes =
   async (app) => {
     app.addHook('preHandler', auth.requireAdmin);
     const audit = (req: FastifyRequest, action: string, target: string) =>
-      db.prepare('INSERT INTO audit (actor_id, action, target) VALUES (?, ?, ?)').run(req.user!.id, action, target);
+      db.insert('audit', withDefaults('audit', { actor_id: req.user!.id, action, target }));
 
     app.get('/stats', async () => {
       const month = new Date();
       month.setUTCDate(1);
       month.setUTCHours(0, 0, 0, 0);
-      const m = month.toISOString().replace('T', ' ').slice(0, 19);
-      const one = <T>(sql: string, ...p: unknown[]) => db.prepare(sql).get(...p) as T;
+      const m = sqlTime(month);
+      const since30 = sqlTime(new Date(Date.now() - 30 * 86400000));
+      const [users, subs, plans, txs, calls] = await Promise.all([
+        find<{ status: string }>(db, 'users'),
+        find<{ status: string; plan_id: string | null }>(db, 'subscriptions', { where: { status: 'active' } }),
+        find<{ id: string; price_cents: number }>(db, 'plans'),
+        find<{ kind: string; amount_cents: number; provider_cost_cents: number; minutes: number; created_at: string }>(db, 'transactions', {
+          range: { field: 'created_at', gte: since30 < m ? since30 : m },
+        }),
+        count(db, 'calls', { range: { field: 'started_at', gte: m } }),
+      ]);
+      const price = new Map(plans.map((p) => [p.id, p.price_cents]));
+      const monthTx = txs.filter((t) => t.created_at >= m);
+      const sum = (rows: typeof txs, f: (t: (typeof txs)[number]) => number) => rows.reduce((a, t) => a + (f(t) || 0), 0);
+      const days = new Map<string, { day: string; revenue_cents: number; minutes: number }>();
+      for (const t of txs.filter((x) => x.created_at >= since30)) {
+        const day = t.created_at.slice(0, 10);
+        const d = days.get(day) ?? { day, revenue_cents: 0, minutes: 0 };
+        if (t.amount_cents > 0) d.revenue_cents += t.amount_cents;
+        if (t.kind === 'usage_minutes') d.minutes -= t.minutes;
+        days.set(day, d);
+      }
       return {
-        users: one<{ n: number }>('SELECT COUNT(*) n FROM users').n,
-        activeUsers: one<{ n: number }>("SELECT COUNT(*) n FROM users WHERE status = 'active'").n,
-        blockedUsers: one<{ n: number }>("SELECT COUNT(*) n FROM users WHERE status = 'blocked'").n,
-        paying: one<{ n: number }>("SELECT COUNT(*) n FROM subscriptions WHERE status = 'active'").n,
-        mrrCents: one<{ v: number }>("SELECT COALESCE(SUM(p.price_cents), 0) v FROM subscriptions s JOIN plans p ON p.id = s.plan_id WHERE s.status = 'active'").v,
-        revenueMonthCents: one<{ v: number }>('SELECT COALESCE(SUM(amount_cents), 0) v FROM transactions WHERE amount_cents > 0 AND created_at >= ?', m).v,
-        providerCostMonthCents: one<{ v: number }>('SELECT COALESCE(SUM(provider_cost_cents), 0) v FROM transactions WHERE created_at >= ?', m).v,
-        minutesMonth: one<{ v: number }>("SELECT COALESCE(-SUM(minutes), 0) v FROM transactions WHERE kind = 'usage_minutes' AND created_at >= ?", m).v,
-        callsMonth: one<{ n: number }>('SELECT COUNT(*) n FROM calls WHERE started_at >= ?', m).n,
-        daily: db
-          .prepare(
-            "SELECT substr(created_at, 1, 10) day, COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents END), 0) revenue_cents, COALESCE(-SUM(CASE WHEN kind = 'usage_minutes' THEN minutes END), 0) minutes FROM transactions WHERE created_at >= datetime('now', '-30 days') GROUP BY day ORDER BY day",
-          )
-          .all(),
+        users: users.length,
+        activeUsers: users.filter((u) => u.status === 'active').length,
+        blockedUsers: users.filter((u) => u.status === 'blocked').length,
+        paying: subs.length,
+        mrrCents: subs.reduce((a, s) => a + (s.plan_id ? (price.get(s.plan_id) ?? 0) : 0), 0),
+        revenueMonthCents: sum(monthTx, (t) => (t.amount_cents > 0 ? t.amount_cents : 0)),
+        providerCostMonthCents: sum(monthTx, (t) => t.provider_cost_cents),
+        minutesMonth: -sum(monthTx, (t) => (t.kind === 'usage_minutes' ? t.minutes : 0)),
+        callsMonth: calls,
+        daily: [...days.values()].sort((a, b) => (a.day < b.day ? -1 : 1)),
       };
     });
 
+    const publicUser = ({ password_hash: _p, firebase_uid: _f, ...u }: Record<string, unknown>) => u;
+
     app.get('/users', async (req) => {
-      const q = `%${((req.query as { q?: string }).q ?? '').trim()}%`;
-      const users = db
-        .prepare(
-          `SELECT u.id, u.email, u.name, u.role, u.status, u.phone_number, u.created_at, u.last_login_at,
-            s.plan_id, s.minutes_left, s.credits_left, s.renews_at, s.status AS sub_status
-          FROM users u LEFT JOIN subscriptions s ON s.user_id = u.id
-          WHERE u.email LIKE ? OR u.name LIKE ? ORDER BY u.id DESC LIMIT 500`,
-        )
-        .all(q, q) as Array<{ id: number }>;
-      return users.map((u) => ({ ...u, economics: userEconomics(db, u.id) }));
+      const q = ((req.query as { q?: string }).q ?? '').trim().toLowerCase();
+      const [users, subs, txs] = await Promise.all([
+        find<{ id: number; email: string; name: string }>(db, 'users', {
+          filter: (u) => !q || String(u.email).toLowerCase().includes(q) || String(u.name).toLowerCase().includes(q),
+          order: [['id', 'desc']],
+          limit: 500,
+        }),
+        find<Record<string, unknown>>(db, 'subscriptions'),
+        find<{ user_id: number; kind: string; amount_cents: number; provider_cost_cents: number; minutes: number; credits: number }>(db, 'transactions'),
+      ]);
+      const subOf = new Map(subs.map((s) => [s.user_id as number, s]));
+      const txOf = new Map<number, typeof txs>();
+      for (const t of txs) txOf.set(t.user_id, [...(txOf.get(t.user_id) ?? []), t]);
+      return users.map((u) => {
+        const s = subOf.get(u.id);
+        return {
+          ...publicUser(u),
+          plan_id: s?.plan_id ?? null,
+          minutes_left: s?.minutes_left ?? null,
+          credits_left: s?.credits_left ?? null,
+          renews_at: s?.renews_at ?? null,
+          sub_status: s?.status ?? null,
+          economics: economicsOf(txOf.get(u.id) ?? []),
+        };
+      });
     });
 
     app.get('/users/:id', async (req, reply) => {
       const id = Number((req.params as { id: string }).id);
-      const user = db.prepare('SELECT id, email, name, role, status, phone_number, created_at, last_login_at FROM users WHERE id = ?').get(id);
+      const user = await db.get('users', id);
       if (!user) return reply.code(404).send({ error: 'Utente non trovato' });
-      const s = getSettings(db, id);
+      const s = await getSettings(db, id);
       return {
-        user,
-        subscription: getSubscription(db, id),
-        economics: userEconomics(db, id),
+        user: publicUser(user),
+        subscription: await getSubscription(db, id),
+        economics: await userEconomics(db, id),
         integrations: {
           email: Boolean(s.integrations.smtpHost),
           whatsapp: Boolean(s.integrations.whatsappPhoneNumberId && s.integrations.whatsappToken),
@@ -68,9 +101,17 @@ export const adminRoutes =
           customLlm: Boolean(s.engine.customLlmBaseUrl),
           engineMode: s.engine.mode,
         },
-        transactions: db.prepare('SELECT * FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 200').all(id),
-        calls: db.prepare('SELECT id, direction, caller, callee, started_at, seconds, summary FROM calls WHERE user_id = ? ORDER BY id DESC LIMIT 50').all(id),
-        appointments: (db.prepare('SELECT COUNT(*) n FROM appointments WHERE user_id = ?').get(id) as { n: number }).n,
+        transactions: await find(db, 'transactions', { where: { user_id: id }, order: [['id', 'desc']], limit: 200 }),
+        calls: (await find(db, 'calls', { where: { user_id: id }, order: [['id', 'desc']], limit: 50 })).map(({ id, direction, caller, callee, started_at, seconds, summary }) => ({
+          id,
+          direction,
+          caller,
+          callee,
+          started_at,
+          seconds,
+          summary,
+        })),
+        appointments: await count(db, 'appointments', { where: { user_id: id } }),
       };
     });
 
@@ -78,36 +119,36 @@ export const adminRoutes =
       const id = Number((req.params as { id: string }).id);
       const { status } = z.object({ status: z.enum(['active', 'blocked']) }).parse(req.body);
       if (id === req.user!.id) return reply.code(400).send({ error: 'Non puoi bloccare te stesso' });
-      db.prepare('UPDATE users SET status = ? WHERE id = ?').run(status, id);
-      audit(req, status === 'blocked' ? 'blocca' : 'sblocca', String(id));
+      await db.update('users', id, { status });
+      await audit(req, status === 'blocked' ? 'blocca' : 'sblocca', String(id));
       return { ok: true };
     });
 
     app.delete('/users/:id', async (req, reply) => {
       const id = Number((req.params as { id: string }).id);
       if (id === req.user!.id) return reply.code(400).send({ error: 'Non puoi cancellare te stesso' });
-      db.prepare('DELETE FROM users WHERE id = ?').run(id);
-      audit(req, 'cancella', String(id));
+      await deleteUser(db, id);
+      await audit(req, 'cancella', String(id));
       return { ok: true };
     });
 
     app.post('/users/:id/credit', async (req) => {
       const id = Number((req.params as { id: string }).id);
       const b = z.object({ minutes: z.number().default(0), credits: z.number().default(0), note: z.string().default('') }).parse(req.body);
-      adminCredit(db, id, b.minutes, b.credits, b.note);
-      audit(req, `accredito ${b.minutes} min / ${b.credits} crediti`, String(id));
+      await adminCredit(db, id, b.minutes, b.credits, b.note);
+      await audit(req, `accredito ${b.minutes} min / ${b.credits} crediti`, String(id));
       return getSubscription(db, id);
     });
 
     app.post('/users/:id/role', async (req) => {
       const id = Number((req.params as { id: string }).id);
       const { role } = z.object({ role: z.enum(['user', 'admin']) }).parse(req.body);
-      db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
-      audit(req, `ruolo ${role}`, String(id));
+      await db.update('users', id, { role });
+      await audit(req, `ruolo ${role}`, String(id));
       return { ok: true };
     });
 
-    app.get('/plans', async () => db.prepare('SELECT * FROM plans ORDER BY price_cents').all());
+    app.get('/plans', async () => find(db, 'plans', { order: [['price_cents', 'asc']] }));
     app.put('/plans/:id', async (req) => {
       const id = (req.params as { id: string }).id;
       const p = z
@@ -121,16 +162,14 @@ export const adminRoutes =
           description: z.string().default(''),
         })
         .parse(req.body);
-      db.prepare(
-        `INSERT INTO plans (id, name, price_cents, minutes, ai_credits, period_days, active, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, price_cents = excluded.price_cents, minutes = excluded.minutes,
-         ai_credits = excluded.ai_credits, period_days = excluded.period_days, active = excluded.active, description = excluded.description`,
-      ).run(id, p.name, p.price_cents, p.minutes, p.ai_credits, p.period_days, p.active ? 1 : 0, p.description);
-      audit(req, 'piano', id);
+      await db.put('plans', id, { id, ...p, active: p.active ? 1 : 0 });
+      await audit(req, 'piano', id);
       return { ok: true };
     });
 
-    app.get('/audit', async () =>
-      db.prepare('SELECT a.*, u.email actor FROM audit a LEFT JOIN users u ON u.id = a.actor_id ORDER BY a.id DESC LIMIT 200').all(),
-    );
+    app.get('/audit', async () => {
+      const [rows, users] = await Promise.all([find<{ actor_id: number }>(db, 'audit', { order: [['id', 'desc']], limit: 200 }), find<{ id: number; email: string }>(db, 'users')]);
+      const email = new Map(users.map((u) => [u.id, u.email]));
+      return rows.map((a) => ({ ...a, actor: email.get(a.actor_id) ?? null }));
+    });
   };

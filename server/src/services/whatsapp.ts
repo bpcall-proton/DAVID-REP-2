@@ -1,4 +1,4 @@
-import type { DB } from '../db.js';
+import { find, withDefaults, type DB } from '../store/index.js';
 import type { UserSettings } from './settings.js';
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
@@ -29,32 +29,42 @@ export interface ChatSummary {
   total: number;
 }
 
-/** Conversazioni WhatsApp: una per numero, con l'ultimo messaggio e i non letti. */
-export function listChats(db: DB, userId: number) {
-  return db
-    .prepare(
-      `SELECT counterpart AS phone,
-        MAX(CASE WHEN direction = 'in' THEN subject END) AS name,
-        (SELECT body FROM messages m2 WHERE m2.user_id = m.user_id AND m2.channel = 'whatsapp' AND m2.counterpart = m.counterpart ORDER BY id DESC LIMIT 1) AS last_body,
-        (SELECT direction FROM messages m2 WHERE m2.user_id = m.user_id AND m2.channel = 'whatsapp' AND m2.counterpart = m.counterpart ORDER BY id DESC LIMIT 1) AS last_direction,
-        MAX(created_at) AS last_at,
-        SUM(CASE WHEN direction = 'in' AND status = 'received' THEN 1 ELSE 0 END) AS unread,
-        COUNT(*) AS total
-       FROM messages m WHERE user_id = ? AND channel = 'whatsapp' GROUP BY counterpart ORDER BY last_at DESC`,
-    )
-    .all(userId) as ChatSummary[];
+interface MessageRow {
+  id: number;
+  direction: string;
+  counterpart: string;
+  subject: string | null;
+  body: string;
+  status: string;
+  created_at: string;
 }
 
-export function chatMessages(db: DB, userId: number, phone: string) {
+/** Conversazioni WhatsApp: una per numero, con l'ultimo messaggio e i non letti. */
+export async function listChats(db: DB, userId: number): Promise<ChatSummary[]> {
+  const rows = await find<MessageRow>(db, 'messages', { where: { user_id: userId, channel: 'whatsapp' }, order: [['id', 'asc']] });
+  const chats = new Map<string, ChatSummary>();
+  for (const m of rows) {
+    const c = chats.get(m.counterpart) ?? { phone: m.counterpart, name: null, last_body: '', last_direction: '', last_at: '', unread: 0, total: 0 };
+    if (m.direction === 'in' && m.subject && (!c.name || m.subject > c.name)) c.name = m.subject;
+    c.last_body = m.body;
+    c.last_direction = m.direction;
+    if (m.created_at > c.last_at) c.last_at = m.created_at;
+    if (m.direction === 'in' && m.status === 'received') c.unread++;
+    c.total++;
+    chats.set(m.counterpart, c);
+  }
+  return [...chats.values()].sort((a, b) => (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0));
+}
+
+export async function chatMessages(db: DB, userId: number, phone: string) {
   const p = normalizePhone(phone);
-  db.prepare("UPDATE messages SET status = 'read' WHERE user_id = ? AND channel = 'whatsapp' AND counterpart = ? AND direction = 'in' AND status = 'received'").run(userId, p);
-  return db
-    .prepare("SELECT id, direction, body, status, created_at FROM messages WHERE user_id = ? AND channel = 'whatsapp' AND counterpart = ? ORDER BY id ASC LIMIT 500")
-    .all(userId, p);
+  const rows = await find<MessageRow>(db, 'messages', { where: { user_id: userId, channel: 'whatsapp', counterpart: p }, order: [['id', 'asc']] });
+  for (const m of rows) if (m.direction === 'in' && m.status === 'received') await db.update('messages', m.id, { status: 'read' });
+  return rows.slice(0, 500).map(({ id, direction, body, status, created_at }) => ({ id, direction, body, status: direction === 'in' && status === 'received' ? 'read' : status, created_at }));
 }
 
 export async function sendChatMessage(db: DB, userId: number, s: UserSettings, phone: string, text: string) {
   const p = normalizePhone(phone);
   await sendWhatsapp(s, p, text);
-  db.prepare("INSERT INTO messages (user_id, channel, direction, counterpart, body) VALUES (?, 'whatsapp', 'out', ?, ?)").run(userId, p, text);
+  await db.insert('messages', withDefaults('messages', { user_id: userId, channel: 'whatsapp', direction: 'out', counterpart: p, body: text }));
 }

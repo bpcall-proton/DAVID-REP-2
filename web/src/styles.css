@@ -40,6 +40,11 @@ label.row { display: flex; align-items: center; gap: 0.5rem; color: var(--text);
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn-ghost { background: transparent; color: var(--holo); border: 1px solid var(--line); font-weight: 500; }
 .btn-ghost:hover { border-color: var(--holo); }
+.btn-google { display: flex; align-items: center; justify-content: center; gap: 0.6rem; width: 100%; padding: 0.7rem 1rem; border-radius: 10px; border: 1px solid #dadce0; background: #fff; color: #1f1f1f; font: inherit; font-weight: 600; cursor: pointer; }
+.btn-google:hover { background: #f5f7fa; }
+.btn-google:disabled { opacity: 0.6; cursor: default; }
+.login-or { display: flex; align-items: center; gap: 0.6rem; color: var(--muted, #8aa); font-size: 0.85rem; }
+.login-or::before, .login-or::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
 .btn-danger { background: transparent; color: var(--danger); border: 1px solid rgba(255, 92, 122, 0.4); }
 
 .alert { background: rgba(255, 92, 122, 0.12); border: 1px solid rgba(255, 92, 122, 0.4); padding: 0.6rem 0.8rem; border-radius: 10px; margin: 0.6rem 0; }

@@ -1,4 +1,4 @@
-import type { DB } from '../db.js';
+import type { DB } from '../store/index.js';
 import { config } from '../config.js';
 import { buildInstructions, toolsFor, type Channel } from './assistant.js';
 import { CREDIT_COST, consumeCredits } from './billing.js';
@@ -8,17 +8,17 @@ import { runTool } from './tools.js';
 
 type Msg = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; tool_call_id?: string; tool_calls?: any[] };
 
-function textClient(db: DB, userId: number, preferCustom: boolean) {
-  const s = getSettings(db, userId);
+async function textClient(db: DB, userId: number, preferCustom: boolean) {
+  const s = await getSettings(db, userId);
   const custom = preferCustom && s.engine.mode === 'pro' ? customLlm(s) : null;
   return custom ?? { client: openaiFor(s), model: config.searchModel };
 }
 
 /** Agente testuale con strumenti (WhatsApp, compiti Pro). */
 export async function runTextAgent(db: DB, userId: number, channel: Channel, history: Msg[], extra = '') {
-  if (!consumeCredits(db, userId, CREDIT_COST.text_reply, `Risposta ${channel}`)) throw new Error('Crediti AI esauriti');
-  const s = getSettings(db, userId);
-  const { client, model } = textClient(db, userId, true);
+  if (!(await consumeCredits(db, userId, CREDIT_COST.text_reply, `Risposta ${channel}`))) throw new Error('Crediti AI esauriti');
+  const s = await getSettings(db, userId);
+  const { client, model } = await textClient(db, userId, true);
   const tools = toolsFor(channel, s).map((t) => ({ type: 'function' as const, function: { name: t.name, description: t.description, parameters: t.parameters } }));
   const messages: Msg[] = [{ role: 'system', content: buildInstructions(channel, s, extra) }, ...history];
   for (let i = 0; i < 5; i++) {
@@ -42,8 +42,8 @@ export async function runTextAgent(db: DB, userId: number, channel: Channel, his
 }
 
 export async function summarize(db: DB, userId: number, transcript: string) {
-  consumeCredits(db, userId, CREDIT_COST.summary, 'Riassunto telefonata');
-  const { client, model } = textClient(db, userId, false);
+  await consumeCredits(db, userId, CREDIT_COST.summary, 'Riassunto telefonata');
+  const { client, model } = await textClient(db, userId, false);
   const r = await client.chat.completions.create({
     model,
     messages: [
@@ -56,12 +56,12 @@ export async function summarize(db: DB, userId: number, transcript: string) {
 
 /** Esegue un compito delegato in Modalità Pro: il tuo LLM, o Codex per il codice. */
 export async function runTask(db: DB, task: { id: number; user_id: number; kind: string; prompt: string }) {
-  const s = getSettings(db, task.user_id);
+  const s = await getSettings(db, task.user_id);
   if (task.kind === 'codice' && s.engine.codexEnabled) {
     const r = await openaiFor(s).responses.create({ model: s.engine.codexModel || config.codexModel, input: task.prompt });
     return r.output_text;
   }
-  const { client, model } = textClient(db, task.user_id, true);
+  const { client, model } = await textClient(db, task.user_id, true);
   const r = await client.chat.completions.create({
     model,
     messages: [

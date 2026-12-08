@@ -20,6 +20,14 @@ export const config = {
   stripeKey: env.STRIPE_SECRET_KEY ?? '',
   stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? '',
   demoPayments: (env.DEMO_PAYMENTS ?? (env.STRIPE_SECRET_KEY ? 'false' : 'true')) === 'true',
+  firebase: {
+    /** JSON del service account (anche in base64): attiva Firestore come database. */
+    serviceAccount: env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() ?? '',
+    /** firebaseConfig dell'app web: attiva l'accesso con Google. */
+    webConfig: env.FIREBASE_WEB_CONFIG_JSON?.trim() ?? '',
+    /** Prefisso dei nomi delle collezioni (test e ambienti separati nello stesso progetto). */
+    prefix: env.FIRESTORE_PREFIX ?? '',
+  },
   google: {
     clientId: env.GOOGLE_CLIENT_ID ?? '',
     clientSecret: env.GOOGLE_CLIENT_SECRET ?? '',
