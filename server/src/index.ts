@@ -24,10 +24,12 @@ function startupFailure(err: unknown) {
 }
 
 // Niente top-level await: su Vercel il modulo deve terminare il caricamento prima che il server si metta in ascolto.
-const timeout = new Promise<never>((_, reject) =>
-  setTimeout(() => reject(new Error('avvio oltre 25 secondi (Firestore non raggiungibile o credenziali Firebase errate?)')), 25_000).unref(),
-);
+let timer: NodeJS.Timeout | undefined;
+const timeout = new Promise<never>((_, reject) => {
+  timer = setTimeout(() => reject(new Error('avvio oltre 25 secondi (Firestore non raggiungibile o credenziali Firebase errate?)')), 25_000);
+});
 
 void Promise.race([start(), timeout])
+  .finally(() => clearTimeout(timer))
   .catch(startupFailure)
   .then((app) => app.listen({ port, host: '0.0.0.0' }));
