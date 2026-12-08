@@ -95,7 +95,7 @@ export const defaultSettings = (): UserSettings => ({
     ownerPhone: '',
     language: 'it',
     timezone: 'Europe/Rome',
-    personality: 'Cordiale, professionale, sintetica. Dai del lei ai clienti e del tu al titolare.',
+    personality: 'Calda, espressiva e solare, con una punta di ironia: scherza volentieri col titolare, resta professionale con i clienti. Dai del lei ai clienti e del tu al titolare.',
     phoneGreeting: 'Buongiorno, sono Sofia, l’assistente virtuale. Come posso aiutarla?',
     workStart: '09:00',
     workEnd: '18:00',

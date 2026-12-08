@@ -28,11 +28,11 @@ const GROUPS: Array<{ title: string; hint?: string; fields: Field[] }> = [
   },
   {
     title: 'Motore AI',
-    hint: 'Veloce: solo GPT Realtime (voce Luna/Marin) — minima latenza. Pro: GPT Realtime parla con te, i compiti lunghi vanno in background al tuo LLM + Codex.',
+    hint: 'Sofia parla con GPT-Live 1.1 (ascolta anche mentre parla) e usa GPT-6 Luna per agenda, messaggi e ricerche. Pro: i compiti lunghi vanno in background al tuo LLM + Codex.',
     fields: [
       ['engine', 'mode', 'Modalità', 'select', ['veloce', 'pro']],
-      ['engine', 'voice', 'Voce GPT Realtime', 'select', VOICES],
-      ['engine', 'customVoiceId', 'ID voce personalizzata OpenAI (es. Luna), opzionale'],
+      ['engine', 'voice', 'Voce di Sofia', 'select', VOICES],
+      ['engine', 'customVoiceId', 'ID voce personalizzata OpenAI (voice_…), opzionale'],
       ['engine', 'customLlmBaseUrl', 'Il tuo LLM — URL base compatibile OpenAI'],
       ['engine', 'customLlmModel', 'Il tuo LLM — modello'],
       ['engine', 'customLlmApiKey', 'Il tuo LLM — chiave API', 'password'],

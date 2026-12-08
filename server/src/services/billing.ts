@@ -50,7 +50,7 @@ export async function salePriceFor(db: DB, userId: number, pricing?: Pricing) {
   return (await getUserPrice(db, userId)) ?? (pricing ?? (await getPricing(db))).saleCentsPerMinute;
 }
 
-/** Token di una sessione GPT Realtime, dagli eventi response.done. */
+/** Consumo di una sessione vocale: token GPT Realtime, oppure secondi GPT-Live più i token del modello di supporto (Luna). */
 export interface RealtimeUsage {
   text_in: number;
   text_cached: number;
@@ -58,10 +58,17 @@ export interface RealtimeUsage {
   audio_cached: number;
   text_out: number;
   audio_out: number;
+  live_seconds: number;
+  backend_in: number;
+  backend_cached: number;
+  backend_out: number;
 }
 
+type TokenKey = 'text_in' | 'text_cached' | 'audio_in' | 'audio_cached' | 'text_out' | 'audio_out';
+type BackendKey = 'backend_in' | 'backend_cached' | 'backend_out';
+
 /** Listino OpenAI gpt-realtime in USD per milione di token (sovrascrivibile con REALTIME_USD_PER_M in JSON). */
-export const REALTIME_USD_PER_M: RealtimeUsage = {
+export const REALTIME_USD_PER_M: Record<TokenKey, number> = {
   text_in: 4,
   text_cached: 0.4,
   audio_in: 32,
@@ -70,9 +77,29 @@ export const REALTIME_USD_PER_M: RealtimeUsage = {
   audio_out: 64,
   ...(process.env.REALTIME_USD_PER_M ? JSON.parse(process.env.REALTIME_USD_PER_M) : {}),
 };
+/** GPT-Live si paga a durata (USD al minuto di sessione attiva). */
+export const LIVE_USD_PER_MINUTE = Number(process.env.LIVE_USD_PER_MINUTE ?? 0.05);
+/** Modello di supporto di GPT-Live (gpt-6-luna) in USD per milione di token (sovrascrivibile con BACKEND_USD_PER_M in JSON). */
+export const BACKEND_USD_PER_M: Record<BackendKey, number> = {
+  backend_in: 0.1,
+  backend_cached: 0.01,
+  backend_out: 0.5,
+  ...(process.env.BACKEND_USD_PER_M ? JSON.parse(process.env.BACKEND_USD_PER_M) : {}),
+};
 export const EUR_PER_USD = Number(process.env.EUR_PER_USD ?? 0.86);
 
-export const emptyUsage = (): RealtimeUsage => ({ text_in: 0, text_cached: 0, audio_in: 0, audio_cached: 0, text_out: 0, audio_out: 0 });
+export const emptyUsage = (): RealtimeUsage => ({
+  text_in: 0,
+  text_cached: 0,
+  audio_in: 0,
+  audio_cached: 0,
+  text_out: 0,
+  audio_out: 0,
+  live_seconds: 0,
+  backend_in: 0,
+  backend_cached: 0,
+  backend_out: 0,
+});
 
 export function usageFromResponse(u: any): RealtimeUsage {
   const i = u?.input_token_details ?? {};
@@ -80,6 +107,7 @@ export function usageFromResponse(u: any): RealtimeUsage {
   const cachedText = Number(i.cached_tokens_details?.text_tokens ?? 0);
   const cachedAudio = Number(i.cached_tokens_details?.audio_tokens ?? 0);
   return {
+    ...emptyUsage(),
     text_in: Math.max(0, Number(i.text_tokens ?? 0) - cachedText),
     text_cached: cachedText,
     audio_in: Math.max(0, Number(i.audio_tokens ?? 0) - cachedAudio),
@@ -95,10 +123,11 @@ export function addUsage(a: RealtimeUsage, b: RealtimeUsage): RealtimeUsage {
   return out;
 }
 
-/** Costo reale dei token in centesimi di euro. */
-export function usageCostCents(u: RealtimeUsage) {
-  let usd = 0;
-  for (const k of Object.keys(REALTIME_USD_PER_M) as Array<keyof RealtimeUsage>) usd += ((u[k] || 0) / 1e6) * REALTIME_USD_PER_M[k];
+/** Costo reale (token e durata GPT-Live) in centesimi di euro. */
+export function usageCostCents(u: Partial<RealtimeUsage>) {
+  let usd = ((u.live_seconds || 0) / 60) * LIVE_USD_PER_MINUTE;
+  for (const k of Object.keys(REALTIME_USD_PER_M) as TokenKey[]) usd += ((u[k] || 0) / 1e6) * REALTIME_USD_PER_M[k];
+  for (const k of Object.keys(BACKEND_USD_PER_M) as BackendKey[]) usd += ((u[k] || 0) / 1e6) * BACKEND_USD_PER_M[k];
   return usd * 100 * EUR_PER_USD;
 }
 
