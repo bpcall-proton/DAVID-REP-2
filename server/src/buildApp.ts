@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { ZodError } from 'zod';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { existsSync } from 'node:fs';
@@ -30,6 +31,18 @@ export async function buildApp(db: DB, opts: { verifyIdToken?: VerifyIdToken } =
       done(e as Error, undefined);
     }
   });
+  // Prima delle route: i plugin registrati con await ereditano solo l'handler già impostato.
+  app.setErrorHandler((err: Error & { statusCode?: number; status?: number }, _req, reply) => {
+    if (err instanceof ZodError) {
+      const i = err.issues[0];
+      return reply.code(400).send({ error: `Dato non valido${i?.path.length ? ` (${i.path.join('.')})` : ''}: ${i?.message ?? 'controlla i campi'}` });
+    }
+    // 401/403 di un servizio esterno (es. chiave OpenAI rifiutata) non devono far uscire l'utente da David.
+    const status = err.statusCode ?? (err.status === 401 || err.status === 403 ? 502 : err.status);
+    const code = status && status >= 400 && status < 600 ? status : 500;
+    if (code >= 500) app.log.error(err);
+    reply.code(code).send({ error: err.message || 'Errore' });
+  });
   await app.register(cors, { origin: true });
   await app.register(rateLimit, { global: false });
   const auth = makeAuth(db);
@@ -50,10 +63,5 @@ export async function buildApp(db: DB, opts: { verifyIdToken?: VerifyIdToken } =
     await app.register(fastifyStatic, { root: webDist });
     app.setNotFoundHandler((req, reply) => (req.url.startsWith('/api/') ? reply.code(404).send({ error: 'Non trovato' }) : reply.sendFile('index.html')));
   }
-  app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
-    const code = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
-    if (code >= 500) app.log.error(err);
-    reply.code(code).send({ error: err.message || 'Errore' });
-  });
   return app;
 }
