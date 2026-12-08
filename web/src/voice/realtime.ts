@@ -12,18 +12,44 @@ export interface VoiceEvents {
   minutes: (left: number) => void;
 }
 
-/** Conversazione vocale diretta con GPT Realtime via WebRTC (latenza minima: voce-a-voce). */
+type Api = 'live' | 'realtime';
+type ToolCall = { call_id: string; name: string; arguments: string };
+
+/** Attende la raccolta dei candidati ICE: l'offerta viaggia tutta insieme verso il server. */
+function iceGathered(pc: RTCPeerConnection, ms = 3000) {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      if (pc.iceGatheringState !== 'complete') return;
+      pc.removeEventListener('icegatheringstatechange', done);
+      resolve();
+    };
+    pc.addEventListener('icegatheringstatechange', done);
+    window.setTimeout(resolve, ms);
+  });
+}
+
+/** Conversazione vocale diretta via WebRTC: GPT-Live (full duplex, con Luna per gli strumenti) o, di riserva, GPT Realtime. */
 export class RealtimeVoice {
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
   private mic: MediaStream | null = null;
   private audio = new Audio();
   private ctx: AudioContext | null = null;
+  private api: Api = 'live';
   private sessionId = '';
   private beat = 0;
   private idleTimer = 0;
+  private userTimer = 0;
+  private replyTimer = 0;
+  private closeTimer = 0;
+  private lastActivity = 0;
+  private userText = '';
   private assistantText = '';
-  /** Token consumati dall'ultimo battito: il server li usa per misurare il costo reale. */
+  private liveSeconds = 0;
+  /** Chiamate agli strumenti chieste da Luna, per risposta del modello di supporto. */
+  private pendingTools = new Map<string, Promise<void>[]>();
+  /** Consumo dall'ultimo battito: il server lo usa per misurare il costo reale. */
   private usage: Record<string, number> = {};
   lipsync: LipSync | null = null;
   status: VoiceStatus = 'off';
@@ -36,6 +62,8 @@ export class RealtimeVoice {
   }
 
   private setStatus(s: VoiceStatus) {
+    this.lastActivity = Date.now();
+    if (s === this.status && s !== 'ready') return;
     this.status = s;
     this.on.status(s);
     if (s === 'ready') this.armIdle();
@@ -58,51 +86,58 @@ export class RealtimeVoice {
     }
     this.setStatus('connecting');
     try {
-      const s = await api<{ clientSecret: string; model: string; sessionId: string; minutesLeft: number }>('/realtime/session', { body: {} });
-      this.sessionId = s.sessionId;
-      this.on.minutes(s.minutesLeft);
       const pc = new RTCPeerConnection();
       this.pc = pc;
       this.ctx = new AudioContext();
       pc.ontrack = (e) => {
-        this.audio.srcObject = e.streams[0];
-        const src = this.ctx!.createMediaStreamSource(e.streams[0]);
+        const stream = e.streams[0] ?? new MediaStream([e.track]);
+        this.audio.srcObject = stream;
+        const src = this.ctx!.createMediaStreamSource(stream);
         this.lipsync = new LipSync(this.ctx!, src);
         this.lipsync.enableVisemes().catch(() => {
           /* browser senza AudioWorklet: resta l'analisi a bande */
         });
       };
-      this.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      this.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
       pc.addTrack(this.mic.getAudioTracks()[0], this.mic);
       const dc = pc.createDataChannel('oai-events');
       this.dc = dc;
-      dc.onmessage = (m) => this.handle(JSON.parse(m.data));
+      dc.onmessage = (m) => void this.handle(JSON.parse(m.data));
+      await pc.setLocalDescription(await pc.createOffer());
+      await iceGathered(pc);
+      const s = await api<{ api: Api; sdp: string; sessionId: string; minutesLeft: number }>('/live/session', {
+        body: { sdp: pc.localDescription!.sdp, firstText: firstText || undefined },
+      });
+      if (this.pc !== pc) return;
+      this.api = s.api;
+      this.sessionId = s.sessionId;
+      this.liveSeconds = 0;
+      this.on.minutes(s.minutesLeft);
       dc.onopen = () => {
+        // GPT-Live è pronta solo dopo session.started; GPT Realtime quando si apre il canale.
+        if (this.api === 'live') return;
         this.setStatus('ready');
         if (firstText) this.sendText(firstText);
       };
-      await pc.setLocalDescription(await pc.createOffer());
-      const r = await fetch(`https://api.openai.com/v1/realtime/calls?model=${encodeURIComponent(s.model)}`, {
-        method: 'POST',
-        body: pc.localDescription!.sdp,
-        headers: { Authorization: `Bearer ${s.clientSecret}`, 'Content-Type': 'application/sdp' },
-      });
-      if (!r.ok) throw new Error(`Connessione voce rifiutata (${r.status})`);
-      await pc.setRemoteDescription({ type: 'answer', sdp: await r.text() });
-      pc.onconnectionstatechange = () => ['failed', 'closed', 'disconnected'].includes(pc.connectionState) && this.disconnect();
-      this.beat = window.setInterval(() => this.heartbeat(false), 30000);
+      await pc.setRemoteDescription({ type: 'answer', sdp: s.sdp });
+      pc.onconnectionstatechange = () => ['failed', 'closed', 'disconnected'].includes(pc.connectionState) && this.teardown();
+      this.beat = window.setInterval(() => {
+        if (this.status === 'thinking' && Date.now() - this.lastActivity > 20000) this.setStatus('ready');
+        void this.heartbeat(false);
+      }, 30000);
     } catch (e) {
       this.on.error((e as Error).message);
-      this.disconnect();
+      this.teardown();
     }
   }
 
   private async heartbeat(end: boolean) {
-    if (!this.sessionId) return;
+    const sessionId = this.sessionId;
+    if (!sessionId) return;
     try {
       const usage = this.usage;
       this.usage = {};
-      const r = await api<{ minutesLeft: number; stop: boolean }>('/realtime/heartbeat', { body: { sessionId: this.sessionId, end, usage } });
+      const r = await api<{ minutesLeft: number; stop: boolean }>('/realtime/heartbeat', { body: { sessionId, end, usage } });
       this.on.minutes(r.minutesLeft);
       if (r.stop && !end) {
         this.on.error('Minuti esauriti: rinnova dalla Pagina Servizio.');
@@ -118,18 +153,43 @@ export class RealtimeVoice {
   }
 
   sendText(text: string) {
-    this.send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
-    this.send({ type: 'response.create' });
+    if (this.api === 'live') this.send({ type: 'session.thinking.append', delegation_id: null, content: `Il titolare ha scritto: «${text}». Rispondi ora a voce.` });
+    else {
+      this.send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
+      this.send({ type: 'response.create' });
+    }
     this.on.transcript('user', text, true);
   }
 
   /** Interrompe la risposta in corso (l'utente vuole parlare). */
   interrupt() {
+    if (this.api === 'live') {
+      this.send({ type: 'session.instructions.append', content: 'Il titolare ha premuto Interrompi: smetti subito di parlare e ascoltalo.' });
+      this.finishReply();
+      return;
+    }
     this.send({ type: 'response.cancel' });
     this.send({ type: 'output_audio_buffer.clear' });
   }
 
+  private finishUser() {
+    window.clearTimeout(this.userTimer);
+    const t = this.userText.trim();
+    this.userText = '';
+    if (t) this.on.transcript('user', t, true);
+  }
+
+  private finishReply() {
+    window.clearTimeout(this.replyTimer);
+    const t = this.assistantText.trim();
+    this.assistantText = '';
+    if (t) this.on.transcript('assistant', t, true);
+    if (this.status === 'speaking') this.setStatus('ready');
+  }
+
   private async handle(ev: any) {
+    this.lastActivity = Date.now();
+    if (this.api === 'live') return this.handleLive(ev);
     switch (ev.type) {
       case 'input_audio_buffer.speech_started':
         this.setStatus('listening');
@@ -164,7 +224,7 @@ export class RealtimeVoice {
           if (this.status === 'thinking') this.setStatus('ready');
           break;
         }
-        await Promise.all(calls.map((c: any) => this.runTool(c)));
+        await Promise.all(calls.map((c: ToolCall) => this.runTool(c)));
         this.send({ type: 'response.create' });
         break;
       }
@@ -172,6 +232,71 @@ export class RealtimeVoice {
         if (ev.error?.message) this.on.error(ev.error.message);
         break;
     }
+  }
+
+  /** Eventi GPT-Live: trascrizioni a frammenti, lavoro delegato a Luna, durata della sessione. */
+  private async handleLive(ev: any) {
+    switch (ev.type) {
+      case 'session.started':
+        this.setStatus('ready');
+        break;
+      case 'session.input_transcript.delta':
+        this.userText += ev.delta ?? '';
+        if (this.status !== 'speaking') this.setStatus('listening');
+        window.clearTimeout(this.userTimer);
+        this.userTimer = window.setTimeout(() => this.finishUser(), 1200);
+        break;
+      case 'session.output_transcript.delta':
+        if (this.userText) this.finishUser();
+        this.assistantText += ev.delta ?? '';
+        this.on.transcript('assistant', this.assistantText, false);
+        this.setStatus('speaking');
+        window.clearTimeout(this.replyTimer);
+        this.replyTimer = window.setTimeout(() => this.finishReply(), 1500);
+        break;
+      case 'session.delegation.created':
+        if (this.userText) this.finishUser();
+        if (this.status !== 'speaking') this.setStatus('thinking');
+        break;
+      case 'session.usage.updated': {
+        const seconds = Number(ev.usage?.seconds ?? 0);
+        this.usage.live_seconds = (this.usage.live_seconds ?? 0) + Math.max(0, seconds - this.liveSeconds);
+        this.liveSeconds = Math.max(this.liveSeconds, seconds);
+        break;
+      }
+      case 'response.event':
+        await this.handleBackend(String(ev.delegation_id ?? ''), ev.event ?? {});
+        break;
+      case 'session.closed':
+        this.teardown();
+        break;
+      case 'error':
+        if (ev.error?.message) this.on.error(ev.error.message);
+        break;
+    }
+  }
+
+  private async handleBackend(delegationId: string, ev: any) {
+    if (ev.type === 'response.output_item.done' && ev.item?.type === 'function_call') {
+      const list = this.pendingTools.get(delegationId) ?? [];
+      list.push(this.runTool(ev.item));
+      this.pendingTools.set(delegationId, list);
+      return;
+    }
+    if (!['response.completed', 'response.incomplete', 'response.failed'].includes(ev.type)) return;
+    const u = ev.response?.usage;
+    if (u) {
+      const cached = Number(u.input_tokens_details?.cached_tokens ?? 0);
+      const add = (k: string, n: number) => (this.usage[k] = (this.usage[k] ?? 0) + Math.max(0, Math.round(n || 0)));
+      add('backend_in', Number(u.input_tokens ?? 0) - cached);
+      add('backend_cached', cached);
+      add('backend_out', Number(u.output_tokens ?? 0));
+    }
+    const calls = this.pendingTools.get(delegationId);
+    this.pendingTools.delete(delegationId);
+    if (!calls?.length) return;
+    await Promise.all(calls);
+    if (ev.type === 'response.completed') this.send({ type: 'response.create' });
   }
 
   private countUsage(u: any) {
@@ -189,7 +314,7 @@ export class RealtimeVoice {
     add('audio_out', o.audio_tokens ?? 0);
   }
 
-  private async runTool(call: { call_id: string; name: string; arguments: string }) {
+  private async runTool(call: ToolCall) {
     let args: Record<string, unknown> = {};
     try {
       args = JSON.parse(call.arguments || '{}');
@@ -208,14 +333,35 @@ export class RealtimeVoice {
       }
     }
     this.on.toolDone(call.name);
-    this.send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(output) } });
+    const item = { type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(output) };
+    this.send(this.api === 'live' ? { type: 'response.item.create', item } : { type: 'conversation.item.create', item });
   }
 
+  /** Chiude la conversazione: GPT-Live riceve session.close e comunica la durata finale prima di staccare. */
   disconnect() {
+    if (this.api === 'live' && this.dc?.readyState === 'open' && !this.closeTimer) {
+      this.finishUser();
+      this.finishReply();
+      this.send({ type: 'session.close' });
+      this.closeTimer = window.setTimeout(() => this.teardown(), 2500);
+      return;
+    }
+    this.teardown();
+  }
+
+  private teardown() {
     window.clearInterval(this.beat);
     window.clearTimeout(this.idleTimer);
+    window.clearTimeout(this.userTimer);
+    window.clearTimeout(this.replyTimer);
+    window.clearTimeout(this.closeTimer);
+    this.closeTimer = 0;
+    this.finishUser();
+    if (this.assistantText.trim()) this.on.transcript('assistant', this.assistantText.trim(), true);
+    this.assistantText = '';
     if (this.sessionId) void this.heartbeat(true);
     this.sessionId = '';
+    this.pendingTools.clear();
     this.dc?.close();
     this.pc?.close();
     this.mic?.getTracks().forEach((t) => t.stop());

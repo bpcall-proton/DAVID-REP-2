@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { kvDelete, kvGet, kvSet, sqlTime, withDefaults, type DB } from '../store/index.js';
 import { config } from '../config.js';
-import { buildInstructions, toolsFor } from './assistant.js';
+import { buildInstructions, realtimeAudioInput, toolsFor } from './assistant.js';
 import { addUsage, canUseVoice, consumeMinutes, emptyUsage, getSubscription, usageFromResponse } from './billing.js';
 import { sendMail } from './mailer.js';
 import { openaiFor, openaiKeyFor, voiceFor } from './openai.js';
@@ -64,7 +64,7 @@ export async function handleIncomingCall(db: DB, data: { call_id: string; sip_he
     model: config.realtimeModel,
     instructions: buildInstructions('telefono', s, extra),
     audio: {
-      input: { transcription: { model: 'gpt-4o-mini-transcribe' }, turn_detection: { type: 'semantic_vad' } },
+      input: realtimeAudioInput(s, 'telefono'),
       output: { voice: voiceFor(s) as any },
     },
     tools: toolsFor('telefono', s) as any,

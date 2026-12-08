@@ -4,7 +4,8 @@ import Stripe from 'stripe';
 import { z } from 'zod';
 import { find, kvDelete, kvGet, kvSet, type DB } from '../store/index.js';
 import { config } from '../config.js';
-import { buildInstructions, toolsFor } from '../services/assistant.js';
+import OpenAI from 'openai';
+import { buildInstructions, buildLiveInstructions, liveToolsFor, realtimeAudioInput, toolsFor } from '../services/assistant.js';
 import { cancelAppointment, createAppointment, listAppointments, updateAppointment } from '../services/agenda.js';
 import { afterChange, afterDelete, authUrl, disconnectGoogle, googleAvailable, syncCalendar } from '../services/google.js';
 import { backupNow, disconnectDrive, listBackups, restoreBackup } from '../services/drive.js';
@@ -46,8 +47,22 @@ export async function billVoice(db: DB, sessionId: string, userId: number, now =
 /** Token riportati dal browser tra due battiti (solo per misurare il costo, i minuti si contano sul server). */
 const tokens = z.number().int().min(0).max(5_000_000).default(0);
 const usageSchema = z
-  .object({ text_in: tokens, text_cached: tokens, audio_in: tokens, audio_cached: tokens, text_out: tokens, audio_out: tokens })
+  .object({
+    text_in: tokens,
+    text_cached: tokens,
+    audio_in: tokens,
+    audio_cached: tokens,
+    text_out: tokens,
+    audio_out: tokens,
+    live_seconds: z.number().min(0).max(600).default(0),
+    backend_in: tokens,
+    backend_cached: tokens,
+    backend_out: tokens,
+  })
   .optional();
+
+/** Errori OpenAI per cui la sessione GPT-Live non è disponibile (modello non abilitato, parametri): si passa a GPT Realtime. */
+const liveUnavailable = (e: unknown) => e instanceof OpenAI.APIError && [400, 403, 404, 422].includes(e.status ?? 0);
 
 export const userRoutes =
   (db: DB, auth: { requireUser: Guard }): FastifyPluginAsync =>
@@ -278,27 +293,74 @@ export const userRoutes =
       return { ok: true };
     });
 
-    // ---- Voce in tempo reale (GPT Realtime via WebRTC) ----
+    // ---- Voce in tempo reale: GPT-Live (o GPT Realtime) via WebRTC ----
+    const realtimeSession = (s: Awaited<ReturnType<typeof getSettings>>, knowledge: string) => ({
+      type: 'realtime' as const,
+      model: config.realtimeModel,
+      instructions: buildInstructions('web', s, knowledge),
+      audio: { input: realtimeAudioInput(s, 'web'), output: { voice: voiceFor(s) as any } },
+      tools: toolsFor('web', s) as any,
+    });
+
+    const openVoice = async (userId: number) => {
+      const sessionId = randomUUID();
+      await kvSet(db, `voice:${sessionId}`, { userId, lastBeat: Date.now() }, VOICE_TTL);
+      return { sessionId, minutesLeft: (await getSubscription(db, userId)).minutes_left };
+    };
+
+    /** Il browser manda la sua offerta WebRTC; il server apre la sessione con la chiave del cliente e restituisce la risposta SDP. */
+    app.post('/live/session', async (req, reply) => {
+      const { sdp, firstText } = z.object({ sdp: z.string().min(10).max(200_000), firstText: z.string().max(2000).optional() }).parse(req.body);
+      if (!(await canUseVoice(db, uid(req)))) return reply.code(402).send({ error: 'Minuti esauriti: rinnova o ricarica dalla Pagina Servizio.' });
+      const s = await getSettings(db, uid(req));
+      const client = openaiFor(s);
+      const knowledge = await ownerKnowledge(db, uid(req));
+      const opening = firstText?.trim()
+        ? `Il titolare ti ha appena chiamata per nome e ha detto: «${firstText.trim()}». Rispondi subito a questo.`
+        : 'Il titolare ti ha appena chiamata per nome: salutalo con calore in una frase breve e chiedi cosa gli serve.';
+      if (config.liveModel) {
+        try {
+          const live = await client.live.create({
+            session: {
+              model: config.liveModel,
+              instructions: buildLiveInstructions(s, knowledge),
+              input: [{ role: 'developer', content: [{ type: 'input_text', text: opening }] }],
+              audio: { output: { voice: voiceFor(s) as any } },
+              safety_identifier: `david-${uid(req)}`,
+              delegation: {
+                type: 'responses',
+                responses: {
+                  model: config.liveBackendModel,
+                  instructions: buildInstructions('web', s, knowledge),
+                  tools: liveToolsFor(s) as any,
+                  tool_choice: 'auto',
+                  parallel_tool_calls: true,
+                  reasoning: { effort: 'low' },
+                },
+              },
+            },
+            transport: { type: 'webrtc', sdp },
+          });
+          return { api: 'live', model: config.liveModel, sdp: live.transport.sdp, ...(await openVoice(uid(req))) };
+        } catch (e) {
+          if (!liveUnavailable(e)) throw e;
+          req.log.warn({ status: (e as InstanceType<typeof OpenAI.APIError>).status, message: (e as Error).message }, 'GPT-Live non disponibile, uso GPT Realtime');
+        }
+      }
+      const res = await client.realtime.calls.create({ sdp, session: realtimeSession(s, knowledge) as any });
+      return { api: 'realtime', model: config.realtimeModel, sdp: await res.text(), ...(await openVoice(uid(req))) };
+    });
+
+    /** Vecchie app: client secret GPT Realtime, il browser si collega da solo. */
     app.post('/realtime/session', async (req, reply) => {
       if (!(await canUseVoice(db, uid(req)))) return reply.code(402).send({ error: 'Minuti esauriti: rinnova o ricarica dalla Pagina Servizio.' });
       const s = await getSettings(db, uid(req));
       const client = openaiFor(s);
       const secret = await client.realtime.clientSecrets.create({
         expires_after: { anchor: 'created_at', seconds: 600 },
-        session: {
-          type: 'realtime',
-          model: config.realtimeModel,
-          instructions: buildInstructions('web', s, await ownerKnowledge(db, uid(req))),
-          audio: {
-            input: { transcription: { model: 'gpt-4o-mini-transcribe' }, turn_detection: { type: 'semantic_vad' } },
-            output: { voice: voiceFor(s) as any },
-          },
-          tools: toolsFor('web', s) as any,
-        },
+        session: realtimeSession(s, await ownerKnowledge(db, uid(req))),
       });
-      const sessionId = randomUUID();
-      await kvSet(db, `voice:${sessionId}`, { userId: uid(req), lastBeat: Date.now() }, VOICE_TTL);
-      return { clientSecret: secret.value, model: config.realtimeModel, sessionId, minutesLeft: (await getSubscription(db, uid(req))).minutes_left };
+      return { clientSecret: secret.value, model: config.realtimeModel, ...(await openVoice(uid(req))) };
     });
 
     app.post('/realtime/heartbeat', async (req) => {

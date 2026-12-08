@@ -13,6 +13,10 @@ export const config = {
   adminPassword: env.ADMIN_PASSWORD?.trim() ?? '',
   openaiKey: env.OPENAI_API_KEY ?? '',
   realtimeModel: env.REALTIME_MODEL ?? 'gpt-realtime',
+  /** Voce web con GPT-Live (vuoto = solo GPT Realtime); se OpenAI rifiuta la sessione Live si torna a GPT Realtime. */
+  liveModel: env.LIVE_MODEL ?? 'gpt-live-1.1',
+  /** Modello che ragiona e usa gli strumenti dietro GPT-Live. */
+  liveBackendModel: env.LIVE_BACKEND_MODEL ?? 'gpt-6-luna',
   defaultVoice: env.REALTIME_VOICE ?? 'marin',
   searchModel: env.SEARCH_MODEL ?? 'gpt-4.1-mini',
   codexModel: env.CODEX_MODEL ?? 'gpt-5-codex',

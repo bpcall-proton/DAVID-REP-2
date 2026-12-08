@@ -20,7 +20,7 @@ const { activatePlan, applyPack, applyTopup, consumeMinutes, consumeCredits, get
   await import('../src/services/billing.js');
 const { saveSettings, getSettings, getPublicSettings, MASK } = await import('../src/services/settings.js');
 const { freeSlots, createAppointment, zonedToUtc } = await import('../src/services/agenda.js');
-const { toolsFor, buildInstructions } = await import('../src/services/assistant.js');
+const { toolsFor, buildInstructions, buildLiveInstructions, liveToolsFor, realtimeAudioInput } = await import('../src/services/assistant.js');
 const { sipNumber } = await import('../src/services/phone.js');
 const { openaiKeyFor } = await import('../src/services/openai.js');
 const { isDuplicate, parseLearned, addMemory, ownerKnowledge } = await import('../src/services/memory.js');
@@ -61,13 +61,77 @@ afterAll(async () => {
   if (!onFirestore) for (const f of [tmpDb, `${tmpDb}-wal`, `${tmpDb}-shm`]) rmSync(f, { force: true });
 });
 
+describe('voce GPT-Live', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function voiceUser(email: string) {
+    const reg = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email, name: 'Voce', password: 'password123' } });
+    const token = reg.json().token as string;
+    const me = (await app.inject({ url: '/api/me', headers: { authorization: `Bearer ${token}` } })).json();
+    await applyTopup(db, me.user.id, 500, 10, `cs_${email}`);
+    await saveSettings(db, me.user.id, { integrations: { openaiApiKey: 'sk-test-voce-0000000000000000000000' } });
+    return { authorization: `Bearer ${token}` };
+  }
+
+  it('apre GPT-Live 1.1 con Luna e gli strumenti, scambiando l’offerta WebRTC', async () => {
+    const h = await voiceUser('live@test.it');
+    const calls: Array<{ url: string; body: any }> = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ session: { id: 'live_1' }, transport: { type: 'webrtc', sdp: 'v=0 answer' } }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const r = await app.inject({ method: 'POST', url: '/api/live/session', headers: h, payload: { sdp: 'v=0 offer sdp', firstText: 'che tempo fa a Roma?' } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ api: 'live', model: 'gpt-live-1.1', sdp: 'v=0 answer' });
+    expect(calls[0].url).toContain('/v1/live/sessions');
+    const { session, transport } = calls[0].body;
+    expect(transport).toEqual({ type: 'webrtc', sdp: 'v=0 offer sdp' });
+    expect(session.model).toBe('gpt-live-1.1');
+    expect(session.delegation.responses.model).toBe('gpt-6-luna');
+    expect(session.delegation.responses.tools.map((t: any) => t.name)).toContain('create_appointment');
+    expect(session.instructions).toContain('Interruption policy');
+    expect(session.instructions).toContain('sottofondo');
+    expect(session.input[0].content[0].text).toContain('Roma');
+  });
+
+  it('se GPT-Live non è abilitata usa GPT Realtime con meno sensibilità ai rumori', async () => {
+    const h = await voiceUser('riserva@test.it');
+    const urls: string[] = [];
+    let realtimeBody = '';
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (!String(url).startsWith('https://')) return new Response('');
+      urls.push(String(url));
+      if (String(url).includes('/live/')) return new Response(JSON.stringify({ error: { message: 'model not found' } }), { status: 404, headers: { 'content-type': 'application/json' } });
+      realtimeBody = await new Response(init.body as BodyInit).text();
+      return new Response('v=0 realtime answer', { status: 201, headers: { 'content-type': 'application/sdp' } });
+    });
+    const r = await app.inject({ method: 'POST', url: '/api/live/session', headers: h, payload: { sdp: 'v=0 offer sdp' } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ api: 'realtime', sdp: 'v=0 realtime answer' });
+    expect(urls[1]).toContain('/v1/realtime/calls');
+    expect(realtimeBody).toContain('semantic_vad');
+    expect(realtimeBody).toContain('"eagerness":"low"');
+    expect(realtimeBody).toContain('far_field');
+  });
+
+  it('istruzioni e strumenti di Sofia per GPT-Live', async () => {
+    const s = await getSettings(db, await newUser('prompt@a.it'));
+    expect(buildLiveInstructions(s)).toContain('scherzosa');
+    expect(liveToolsFor(s).every((t: any) => t.strict === false)).toBe(true);
+    expect(realtimeAudioInput(s, 'telefono').noise_reduction.type).toBe('near_field');
+  });
+});
+
 describe('fatturazione', () => {
   it('costo reale dai token GPT Realtime e margine sul prezzo al minuto', async () => {
     const usage = usageFromResponse({
       input_token_details: { text_tokens: 1000, audio_tokens: 2000, cached_tokens_details: { text_tokens: 400, audio_tokens: 500 } },
       output_token_details: { text_tokens: 100, audio_tokens: 1000 },
     });
-    expect(usage).toEqual({ text_in: 600, text_cached: 400, audio_in: 1500, audio_cached: 500, text_out: 100, audio_out: 1000 });
+    expect(usage).toMatchObject({ text_in: 600, text_cached: 400, audio_in: 1500, audio_cached: 500, text_out: 100, audio_out: 1000, live_seconds: 0 });
     const u = await newUser('token@a.it');
     await applyTopup(db, u, 1000, 10, 'cs_tok');
     await consumeMinutes(db, u, 60, 'voce', usage);
@@ -77,6 +141,12 @@ describe('fatturazione', () => {
     expect(e.measured_cost_cents).toBeCloseTo(usageCostCents(usage), 6);
     expect(e.provider_cost_cents).toBeCloseTo(usageCostCents(usage) + DEFAULT_PRICING.providerCentsPerMinute, 6);
     expect(e.revenue_cents).toBe(1000);
+  });
+
+  it('costo GPT-Live: durata della sessione più i token di Luna', () => {
+    const cents = usageCostCents({ live_seconds: 60, backend_in: 1_000_000, backend_cached: 0, backend_out: 0 });
+    // 0,05 $ al minuto + 0,10 $ per milione di token in ingresso, al cambio 0,86
+    expect(cents).toBeCloseTo((0.05 + 0.1) * 100 * 0.86, 6);
   });
 
   it('avvisa una volta quando i minuti scendono sotto la soglia e quando finiscono', async () => {
