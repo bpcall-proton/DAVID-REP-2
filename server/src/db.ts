@@ -161,6 +161,7 @@ function migrate(db: SqliteDB) {
   add('appointments', 'all_day', 'INTEGER NOT NULL DEFAULT 0');
   add('appointments', 'color', 'TEXT');
   add('appointments', 'google_event_id', 'TEXT');
+  add('appointments', 'reminder_channel', 'TEXT');
   add('appointments', 'updated_at', 'TEXT');
   add('memories', 'kind', "TEXT NOT NULL DEFAULT 'nota'");
   add('memories', 'source', "TEXT NOT NULL DEFAULT 'conversazione'");

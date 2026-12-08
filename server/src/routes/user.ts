@@ -10,7 +10,7 @@ import { cancelAppointment, createAppointment, listAppointments, updateAppointme
 import { afterChange, afterDelete, authUrl, disconnectGoogle, googleAvailable, syncCalendar } from '../services/google.js';
 import { backupNow, disconnectDrive, listBackups, restoreBackup } from '../services/drive.js';
 import { getEmail, imapConfig, listEmails, markSeen, sendAndStore, syncMailbox, type Folder } from '../services/mailbox.js';
-import { chatMessages, listChats, sendChatMessage, whatsappConfigured } from '../services/whatsapp.js';
+import { chatMessages, listChats, sendChatMessage, sendWhatsapp, whatsappConfigured } from '../services/whatsapp.js';
 import {
   PACKS,
   activatePlan,
@@ -25,7 +25,8 @@ import {
   type Plan,
   type RealtimeUsage,
 } from '../services/billing.js';
-import { openaiFor, voiceFor } from '../services/openai.js';
+import { openaiFor, openaiKeyFor, voiceFor } from '../services/openai.js';
+import { mailerConfigured, sendMail } from '../services/mailer.js';
 import { getPublicSettings, getSettings, saveSettings } from '../services/settings.js';
 import { directSession, novaSession, novaReply, type NovaMessage } from '../services/novaVoice.js';
 import { runTool } from '../services/tools.js';
@@ -148,6 +149,34 @@ export const userRoutes =
       const phone = saved.integrations.sipNumber || saved.integrations.twilioFromNumber;
       if (phone) await db.update('users', uid(req), { phone_number: phone });
       return saved;
+    });
+
+    // ---- Verifica collegamenti (semaforo in Impostazioni) ----
+    app.get('/integrations/status', async (req) => {
+      const s = await getSettings(db, uid(req));
+      return { mail: mailerConfigured(s), whatsapp: whatsappConfigured(s), openai: Boolean(openaiKeyFor(s)), email: req.user!.email, phone: s.profile.ownerPhone };
+    });
+    app.post('/integrations/test', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+      const { target, to } = z.object({ target: z.enum(['mail', 'whatsapp', 'openai']), to: z.string().trim().max(200).optional() }).parse(req.body);
+      const s = await getSettings(db, uid(req));
+      const text = `Prova di ${s.profile.assistantName}: se leggi questo messaggio, il collegamento funziona.`;
+      try {
+        if (target === 'mail') {
+          const dest = to || req.user!.email;
+          await sendMail(s, dest, `Prova email da ${s.profile.assistantName}`, text);
+          return { ok: true, detail: `Email di prova inviata a ${dest}` };
+        }
+        if (target === 'whatsapp') {
+          const dest = to || s.profile.ownerPhone;
+          if (!dest) return reply.code(400).send({ error: 'Scrivi il numero a cui mandare la prova (o il tuo cellulare nel profilo).' });
+          await sendWhatsapp(s, dest, text);
+          return { ok: true, detail: `WhatsApp di prova inviato a ${dest}` };
+        }
+        await openaiFor(s).models.retrieve(config.realtimeModel);
+        return { ok: true, detail: `Chiave OpenAI valida, modello ${config.realtimeModel} disponibile` };
+      } catch (e) {
+        return reply.code(400).send({ error: (e as Error).message });
+      }
     });
 
     // ---- Agenda, messaggi, compiti ----

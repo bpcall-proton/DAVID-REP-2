@@ -132,6 +132,30 @@ describe('voce GPT-Live', () => {
     expect(session.tool_choice).toBe('none');
   });
 
+  it('prenotazione con promemoria WhatsApp: conferma subito sul canale scelto e semaforo collegamenti', async () => {
+    const h = await voiceUser('promemoria@test.it');
+    const me = (await app.inject({ url: '/api/me', headers: h })).json();
+    await saveSettings(db, me.user.id, { integrations: { whatsappPhoneNumberId: '123', whatsappToken: 'tok' } });
+    const sent: any[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (String(url).includes('graph.facebook.com')) sent.push(JSON.parse(String(init.body)));
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    const starts = new Date(Date.now() + 3 * 86400000).toISOString();
+    const r = await app.inject({ method: 'POST', url: '/api/tools/call', headers: h, payload: { name: 'create_appointment', args: { title: 'Tavolo per 4', starts_at: starts, contact_name: 'Anna', contact_phone: '+39 333 1234567', reminder_channel: 'whatsapp' } } });
+    expect(r.json().output).toMatchObject({ ok: true, conferma: { inviata: true, canale: 'whatsapp' } });
+    expect(sent[0]).toMatchObject({ to: '393331234567' });
+    expect(sent[0].text.body).toContain('confermiamo');
+
+    const st = (await app.inject({ url: '/api/integrations/status', headers: h })).json();
+    expect(st).toMatchObject({ whatsapp: true, openai: true });
+    const t = await app.inject({ method: 'POST', url: '/api/integrations/test', headers: h, payload: { target: 'whatsapp', to: '+393339999999' } });
+    expect(t.json()).toMatchObject({ ok: true });
+    expect(sent[1]).toMatchObject({ to: '393339999999' });
+    const noPhone = await app.inject({ method: 'POST', url: '/api/integrations/test', headers: h, payload: { target: 'whatsapp' } });
+    expect(noPhone.statusCode).toBe(400);
+  });
+
   it('voce diretta: gpt-realtime-2.1 risponde da sola, con gli strumenti e ask_luna', async () => {
     const { config } = await import('../src/config.js');
     const h = await voiceUser('diretta@test.it');

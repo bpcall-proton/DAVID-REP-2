@@ -84,6 +84,7 @@ export const DEFAULTS: Partial<Record<Table, () => Row>> = {
     location: null,
     all_day: 0,
     color: null,
+    reminder_channel: null,
     google_event_id: null,
     updated_at: null,
     created_at: sqlTime(),

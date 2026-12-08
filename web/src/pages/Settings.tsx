@@ -183,6 +183,8 @@ export default function Settings() {
         </div>
       </form>
 
+      <Connections />
+
       <DriveBackup />
 
       <section className="card">
@@ -320,6 +322,60 @@ function DriveBackup() {
         </>
       )}
       {msg && <p>{msg}</p>}
+    </section>
+  );
+}
+
+type Target = 'mail' | 'whatsapp' | 'openai';
+type Check = { state: 'off' | 'todo' | 'ok' | 'ko'; detail: string };
+const TARGETS: Array<[Target, string, string]> = [
+  ['mail', 'Email', 'Destinatario (vuoto = la tua email)'],
+  ['whatsapp', 'WhatsApp', 'Numero (vuoto = il tuo cellulare)'],
+  ['openai', 'OpenAI', ''],
+];
+const LIGHT = { off: '#e5484d', todo: '#f5a524', ok: '#30a46c', ko: '#e5484d' };
+
+/** Semaforo dei collegamenti: rosso = non configurato o prova fallita, giallo = da provare, verde = prova riuscita. */
+function Connections() {
+  const [checks, setChecks] = useState<Record<Target, Check> | null>(null);
+  const [to, setTo] = useState<Record<Target, string>>({ mail: '', whatsapp: '', openai: '' });
+  const [busy, setBusy] = useState<Target | null>(null);
+
+  useEffect(() => {
+    void api<Record<Target, boolean>>('/integrations/status').then((st) =>
+      setChecks(Object.fromEntries(TARGETS.map(([t]) => [t, st[t] ? { state: 'todo', detail: 'Configurato: premi Prova' } : { state: 'off', detail: 'Non configurato' }])) as Record<Target, Check>),
+    );
+  }, []);
+
+  const test = async (t: Target) => {
+    setBusy(t);
+    try {
+      const r = await api<{ detail: string }>('/integrations/test', { method: 'POST', body: { target: t, to: to[t] || undefined } });
+      setChecks((c) => ({ ...c!, [t]: { state: 'ok', detail: r.detail } }));
+    } catch (e) {
+      setChecks((c) => ({ ...c!, [t]: { state: 'ko', detail: (e as Error).message } }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!checks) return null;
+  return (
+    <section className="card">
+      <h2>Verifica collegamenti</h2>
+      <p className="muted">Salva le impostazioni, poi premi Prova: Email e WhatsApp inviano un messaggio di prova, OpenAI controlla la chiave.</p>
+      <ul className="list">
+        {TARGETS.map(([t, label, placeholder]) => (
+          <li key={t} className="row">
+            <span title={checks[t].state} style={{ width: 14, height: 14, borderRadius: '50%', flexShrink: 0, background: LIGHT[checks[t].state], boxShadow: `0 0 8px ${LIGHT[checks[t].state]}` }} />
+            <b>{label}</b> <span className="muted">{checks[t].detail}</span>
+            {placeholder && <input placeholder={placeholder} value={to[t]} onChange={(e) => setTo({ ...to, [t]: e.target.value })} style={{ marginLeft: 'auto', maxWidth: 240 }} />}
+            <button className="btn" style={placeholder ? undefined : { marginLeft: 'auto' }} disabled={busy !== null || checks[t].state === 'off'} onClick={() => test(t)}>
+              {busy === t ? 'Prova…' : 'Prova'}
+            </button>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
