@@ -162,10 +162,13 @@ describe('fatturazione', () => {
   it('porta al listino nuovo i piani non modificati, lascia quelli cambiati dall’admin', async () => {
     await db.update('plans', 'start', { minutes: 60, description: 'Assistente personale, 60 minuti voce/telefono' });
     await db.update('plans', 'business', { minutes: 999 });
+    await db.update('plans', 'pro', { minutes: 300, ai_credits: 4000, description: 'Segretaria telefonica + WhatsApp, 300 minuti' });
     await initStore(db);
     expect(await db.get('plans', 'start')).toMatchObject({ minutes: 150, description: 'Assistente personale, 150 minuti voce/telefono' });
     expect((await db.get('plans', 'business'))!.minutes).toBe(999);
+    expect((await db.get('plans', 'pro'))!.minutes).toBe(300);
     await db.update('plans', 'business', { minutes: 1300 });
+    await db.update('plans', 'pro', { minutes: 450, ai_credits: 3000, description: 'Segretaria telefonica + WhatsApp, 450 minuti' });
   });
 
   it('attiva un piano una sola volta per lo stesso pagamento e scala i minuti', async () => {

@@ -190,8 +190,12 @@ export async function initStore(db: Store) {
   for (const p of DEFAULT_PLANS) {
     const cur = await db.get('plans', p.id);
     if (!cur) await db.put('plans', p.id, withDefaults('plans', p));
-    else if (cur.minutes === OLD_PLAN_MINUTES[p.id] && cur.price_cents === p.price_cents)
-      await db.update('plans', p.id, { minutes: p.minutes, description: String(cur.description ?? '').replace(String(OLD_PLAN_MINUTES[p.id]), String(p.minutes)) });
+    else {
+      const old = String(OLD_PLAN_MINUTES[p.id]);
+      const untouched = cur.minutes === OLD_PLAN_MINUTES[p.id] && cur.price_cents === p.price_cents && cur.ai_credits === p.ai_credits
+        && cur.description === p.description.replace(String(p.minutes), old);
+      if (untouched) await db.update('plans', p.id, { minutes: p.minutes, description: p.description });
+    }
   }
   if (!config.adminPassword) return;
   const existing = await findOne<{ id: number; password_hash: string; role: string; status: string }>(db, 'users', { where: { email: config.adminEmail } });
