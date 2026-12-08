@@ -481,6 +481,11 @@ describe('Sofia: nome e memoria', () => {
     const k = await ownerKnowledge(db, u);
     expect(k.indexOf('alle 9 per una cena')).toBeLessThan(k.indexOf('caffè amaro'));
     expect(k).toContain('hanno la precedenza');
+    expect(await addMemory(db, u, 'Il titolare non beve il caffè amaro', 'regola')).toBe(true);
+    const k2 = await ownerKnowledge(db, u);
+    expect(k2).toContain('non beve il caffè amaro');
+    expect(k2).not.toContain('[preferenza] Il titolare beve il caffè amaro');
+    expect(await addMemory(db, u, 'Il titolare non beve il caffè amaro', 'regola')).toBe(false);
     const s = await getSettings(db, u);
     expect(buildInstructions('web', s)).toContain('kind "regola"');
     expect(buildLiveInstructions(s)).toContain('check_availability');
@@ -497,7 +502,11 @@ describe('Sofia: nome e memoria', () => {
     expect(busy.alternative.length).toBeGreaterThan(0);
     const evening = await checkAvailability(db, u, zonedToUtc(day, '21:00', tz).toISOString(), 30, '09:00', '19:00', tz);
     expect(evening).toMatchObject({ libero: true, fuori_orario: true, occupato_da: [] });
+    expect(evening.alternative.length).toBeGreaterThan(0);
     expect(await knownCallerNote(db, u, '00393331112233', tz)).toContain('Mario Rossi');
+    expect(await knownCallerNote(db, u, '3331112233', tz)).toContain('Mario Rossi');
+    expect(await knownCallerNote(db, u, '+443331112233', tz)).toBe('');
+    expect(await knownCallerNote(db, u, '+39 0 333 111 2233', tz)).toBe('');
     expect(await knownCallerNote(db, u, '+393339998877', tz)).toBe('');
     const s = await getSettings(db, u);
     expect(buildInstructions('telefono', s)).toContain('recapito telefonico per eventuali variazioni');

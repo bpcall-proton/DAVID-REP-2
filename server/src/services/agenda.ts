@@ -177,7 +177,7 @@ export async function freeSlots(db: DB, userId: number, date: string, durationMi
     if (t < now.getTime()) continue;
     const s = t;
     const e = t + dur;
-    if (!busy.some((b) => new Date(b.starts_at).getTime() < e && new Date(b.ends_at).getTime() > s)) slots.push(new Date(s).toISOString());
+    if (!busy.some((b) => !b.all_day && new Date(b.starts_at).getTime() < e && new Date(b.ends_at).getTime() > s)) slots.push(new Date(s).toISOString());
   }
   return slots;
 }
@@ -199,19 +199,22 @@ export async function checkAvailability(db: DB, userId: number, startsAt: string
     nel_passato: past,
     fuori_orario: outside,
     occupato_da: conflicts.map((c) => ({ id: c.id, titolo: c.title, quando: formatLocal(c.starts_at, tz) })),
-    alternative: free ? [] : (await freeSlots(db, userId, day, durationMin, workStart, workEnd, tz, now)).slice(0, 3).map((iso) => ({ starts_at: iso, quando: formatLocal(iso, tz) })),
+    alternative: free && !outside ? [] : (await freeSlots(db, userId, day, durationMin, workStart, workEnd, tz, now)).slice(0, 3).map((iso) => ({ starts_at: iso, quando: formatLocal(iso, tz) })),
   };
 }
 
-const phoneKey = (n: string) => n.replace(/\D/g, '').slice(-9);
+const digits = (n: string) => n.replace(/\D/g, '').replace(/^00/, '');
+/** Stesso numero, con o senza prefisso internazionale (al massimo 3 cifre in più). */
+const samePhone = (a: string, b: string) => {
+  const [x, y] = [digits(a), digits(b)].sort((p, q) => p.length - q.length);
+  return x.length >= 8 && y.endsWith(x) && y.length - x.length <= 3;
+};
 
 /** Chi ha già prenotato con questo numero: per riconoscere chi richiama e chiamarlo per nome. */
 export async function knownContact(db: DB, userId: number, phone: string, tz: string) {
-  const key = phoneKey(phone || '');
-  if (key.length < 6) return undefined;
   const mine = await find<Appointment>(db, 'appointments', {
     where: { user_id: userId },
-    filter: (r) => Boolean(r.contact_phone && r.contact_name && phoneKey(r.contact_phone) === key),
+    filter: (r) => Boolean(r.contact_phone && r.contact_name && samePhone(r.contact_phone, phone || '')),
     order: [['starts_at', 'desc']],
   });
   if (!mine.length) return undefined;
@@ -227,5 +230,5 @@ export async function knownCallerNote(db: DB, userId: number, phone: string, tz:
   const c = await knownContact(db, userId, phone, tz);
   if (!c) return '';
   const next = c.upcoming.length ? ` Ha in agenda: ${c.upcoming.map((u) => `«${u.title}» ${u.quando} (id ${u.id})`).join('; ')}.` : '';
-  return `Numero già noto: è ${c.name}, che ha già prenotato in passato. Salutalo per nome; se dice di essere un’altra persona, credigli.${next}`;
+  return `Numero già noto: è ${c.name}, che ha già prenotato in passato. Salutalo per nome; se dice di essere un’altra persona, credigli. Prima di dare dettagli dei suoi appuntamenti fatti confermare il nome.${next}`;
 }
