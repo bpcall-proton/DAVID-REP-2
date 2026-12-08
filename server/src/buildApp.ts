@@ -37,7 +37,8 @@ export async function buildApp(db: DB, opts: { verifyIdToken?: VerifyIdToken } =
       const i = err.issues[0];
       return reply.code(400).send({ error: `Dato non valido${i?.path.length ? ` (${i.path.join('.')})` : ''}: ${i?.message ?? 'controlla i campi'}` });
     }
-    const status = err.statusCode ?? err.status;
+    // 401/403 di un servizio esterno (es. chiave OpenAI rifiutata) non devono far uscire l'utente da David.
+    const status = err.statusCode ?? (err.status === 401 || err.status === 403 ? 502 : err.status);
     const code = status && status >= 400 && status < 600 ? status : 500;
     if (code >= 500) app.log.error(err);
     reply.code(code).send({ error: err.message || 'Errore' });
