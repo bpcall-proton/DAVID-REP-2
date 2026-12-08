@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { RELOAD_EVENT } from '../assistant/AssistantContext';
-import { api, dt } from '../lib/api';
+import { api, cached, dt } from '../lib/api';
 
 interface Chat {
   phone: string;
@@ -23,7 +23,7 @@ const label = (c: Pick<Chat, 'name' | 'phone'>) => c.name || `+${c.phone}`;
 
 /** Chat WhatsApp Business: i messaggi arrivano dal webhook Meta e si risponde da qui. */
 export default function WhatsApp() {
-  const [chats, setChats] = useState<Chat[]>([]);
+  const [chats, setChats] = useState<Chat[]>(() => cached<{ chats: Chat[] }>('/whatsapp/chats')?.chats ?? []);
   const [configured, setConfigured] = useState(true);
   const [sel, setSel] = useState<string>('');
   const [msgs, setMsgs] = useState<Msg[]>([]);

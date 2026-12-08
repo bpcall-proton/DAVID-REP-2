@@ -10,7 +10,20 @@ import { afterChange, afterDelete, authUrl, disconnectGoogle, googleAvailable, s
 import { backupNow, disconnectDrive, listBackups, restoreBackup } from '../services/drive.js';
 import { getEmail, imapConfig, listEmails, markSeen, sendAndStore, syncMailbox, type Folder } from '../services/mailbox.js';
 import { chatMessages, listChats, sendChatMessage, whatsappConfigured } from '../services/whatsapp.js';
-import { PACKS, activatePlan, applyPack, canUseVoice, consumeMinutes, getSubscription, type Plan } from '../services/billing.js';
+import {
+  PACKS,
+  activatePlan,
+  applyPack,
+  applyTopup,
+  canUseVoice,
+  consumeMinutes,
+  getPricing,
+  getSubscription,
+  minutesFor,
+  salePriceFor,
+  type Plan,
+  type RealtimeUsage,
+} from '../services/billing.js';
 import { openaiFor, voiceFor } from '../services/openai.js';
 import { getPublicSettings, getSettings, saveSettings } from '../services/settings.js';
 import { runTool } from '../services/tools.js';
@@ -22,13 +35,19 @@ type Guard = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 const VOICE_TTL = 15 * 60000;
 type VoiceSession = { userId: number; lastBeat: number };
 
-export async function billVoice(db: DB, sessionId: string, userId: number, now = Date.now()) {
+export async function billVoice(db: DB, sessionId: string, userId: number, now = Date.now(), usage?: RealtimeUsage) {
   const v = await kvGet<VoiceSession>(db, `voice:${sessionId}`);
   if (!v || v.userId !== userId) return null;
   const seconds = Math.min(90, Math.max(0, (now - v.lastBeat) / 1000));
   await kvSet(db, `voice:${sessionId}`, { ...v, lastBeat: now }, VOICE_TTL);
-  return consumeMinutes(db, userId, seconds, 'voce');
+  return consumeMinutes(db, userId, seconds, 'voce', usage);
 }
+
+/** Token riportati dal browser tra due battiti (solo per misurare il costo, i minuti si contano sul server). */
+const tokens = z.number().int().min(0).max(5_000_000).default(0);
+const usageSchema = z
+  .object({ text_in: tokens, text_cached: tokens, audio_in: tokens, audio_cached: tokens, text_out: tokens, audio_out: tokens })
+  .optional();
 
 export const userRoutes =
   (db: DB, auth: { requireUser: Guard }): FastifyPluginAsync =>
@@ -38,32 +57,48 @@ export const userRoutes =
 
     app.get('/me', async (req) => {
       const s = await getPublicSettings(db, uid(req));
-      return { user: req.user, subscription: await getSubscription(db, uid(req)), profile: s.profile, engineMode: s.engine.mode };
+      const [subscription, pricing] = await Promise.all([getSubscription(db, uid(req)), getPricing(db)]);
+      return { user: req.user, subscription, lowMinutes: pricing.lowMinutes, profile: s.profile, engineMode: s.engine.mode };
     });
 
     // ---- Pagina Servizio ----
     app.get('/service', async (req) => {
-      const sub = await getSubscription(db, uid(req));
+      const [sub, pricing, plans, transactions] = await Promise.all([
+        getSubscription(db, uid(req)),
+        getPricing(db),
+        find(db, 'plans', { where: { active: 1 }, order: [['price_cents', 'asc']] }),
+        find(db, 'transactions', { where: { user_id: uid(req) }, order: [['id', 'desc']], limit: 50 }),
+      ]);
       return {
         subscription: sub,
         plan: sub.plan_id ? ((await db.get('plans', sub.plan_id)) ?? null) : null,
-        plans: await find(db, 'plans', { where: { active: 1 }, order: [['price_cents', 'asc']] }),
+        plans,
         packs: PACKS,
-        transactions: await find(db, 'transactions', { where: { user_id: uid(req) }, order: [['id', 'desc']], limit: 50 }),
+        topup: { saleCentsPerMinute: await salePriceFor(db, uid(req), pricing), minTopupCents: pricing.minTopupCents, lowMinutes: pricing.lowMinutes },
+        transactions,
         demoPayments: config.demoPayments,
       };
     });
 
     app.post('/service/checkout', async (req, reply) => {
-      const body = z.object({ type: z.enum(['plan', 'pack']), id: z.string() }).parse(req.body);
-      const item =
-        body.type === 'plan'
-          ? ((await find<Plan>(db, 'plans', { where: { id: body.id, active: 1 } }))[0] as Plan | undefined)
-          : PACKS.find((p) => p.id === body.id);
+      const body = z
+        .object({ type: z.enum(['plan', 'pack', 'topup']), id: z.string().default(''), amountCents: z.number().int().max(100000).optional() })
+        .parse(req.body);
+      let item: { name: string; price_cents: number } | undefined;
+      let price = 0;
+      if (body.type === 'topup') {
+        const pricing = await getPricing(db);
+        price = await salePriceFor(db, uid(req), pricing);
+        const amount = body.amountCents ?? 0;
+        if (amount < pricing.minTopupCents) return reply.code(400).send({ error: `Ricarica minima ${(pricing.minTopupCents / 100).toFixed(2).replace('.', ',')} €` });
+        item = { name: `Ricarica ${minutesFor(amount, price)} minuti`, price_cents: amount };
+      } else if (body.type === 'plan') item = (await find<Plan>(db, 'plans', { where: { id: body.id, active: 1 } }))[0] as Plan | undefined;
+      else item = PACKS.find((p) => p.id === body.id);
       if (!item) return reply.code(404).send({ error: 'Prodotto non trovato' });
       if (config.demoPayments) {
         const ref = `demo_${randomUUID()}`;
         if (body.type === 'plan') await activatePlan(db, uid(req), body.id, ref);
+        else if (body.type === 'topup') await applyTopup(db, uid(req), item.price_cents, price, ref);
         else await applyPack(db, uid(req), body.id, ref);
         return { ok: true, demo: true };
       }
@@ -75,7 +110,7 @@ export const userRoutes =
         line_items: [{ quantity: 1, price_data: { currency: 'eur', unit_amount: item.price_cents, product_data: { name: `David — ${item.name}` } } }],
         success_url: `${config.publicUrl}/servizio?pagamento=ok`,
         cancel_url: `${config.publicUrl}/servizio?pagamento=annullato`,
-        metadata: { userId: String(uid(req)), type: body.type, id: body.id },
+        metadata: { userId: String(uid(req)), type: body.type, id: body.id, ...(body.type === 'topup' ? { saleCentsPerMinute: String(price) } : {}) },
       });
       return { url: session.url };
     });
@@ -267,11 +302,11 @@ export const userRoutes =
     });
 
     app.post('/realtime/heartbeat', async (req) => {
-      const { sessionId, end } = z.object({ sessionId: z.string(), end: z.boolean().optional() }).parse(req.body);
-      const sub = await billVoice(db, sessionId, uid(req));
+      const { sessionId, end, usage } = z.object({ sessionId: z.string(), end: z.boolean().optional(), usage: usageSchema }).parse(req.body);
+      const sub = await billVoice(db, sessionId, uid(req), Date.now(), usage);
       if (end) await kvDelete(db, `voice:${sessionId}`);
       const minutesLeft = sub?.minutes_left ?? (await getSubscription(db, uid(req))).minutes_left;
-      return { minutesLeft, stop: minutesLeft <= 0 };
+      return { minutesLeft, lowMinutes: (await getPricing(db)).lowMinutes, stop: minutesLeft <= 0 };
     });
 
     app.post('/tools/call', async (req) => {

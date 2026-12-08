@@ -16,6 +16,7 @@ export default function App() {
   const { me, loading, logout } = useAuth();
   const { pathname } = useLocation();
   if (loading) return <div className="splash">David</div>;
+  const low = Boolean(me) && me!.subscription.minutes_left <= (me!.lowMinutes ?? 5);
   if (!me)
     return (
       <Routes>
@@ -42,7 +43,7 @@ export default function App() {
             {me.user.role === 'admin' && <NavLink to="/admin">Admin</NavLink>}
           </nav>
           <div className="topbar-right">
-            <NavLink to="/servizio" className={`pill ${me.subscription.minutes_left <= 5 ? 'pill-warn' : ''}`}>
+            <NavLink to="/servizio" className={`pill ${low ? 'pill-warn' : ''}`}>
               {num(me.subscription.minutes_left, 1)} min
             </NavLink>
             <button className="btn-ghost" onClick={logout}>
@@ -51,6 +52,14 @@ export default function App() {
           </div>
         </header>
         <main>
+          {low && pathname !== '/servizio' && (
+            <div className="alert low-banner">
+              {me.subscription.minutes_left <= 0
+                ? 'I tuoi minuti sono finiti: Sofia non può rispondere né telefonare finché non ricarichi.'
+                : `I tuoi crediti stanno per finire: hai ancora ${num(me.subscription.minutes_left, 1)} minuti.`}{' '}
+              <NavLink to="/servizio">Ricarica ora</NavLink>
+            </div>
+          )}
           <Routes>
             <Route path="/" element={<Assistant />} />
             <Route path="/agenda" element={<Calendar />} />

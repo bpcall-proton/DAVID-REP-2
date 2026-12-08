@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, dt } from '../lib/api';
+import { api, cached, dt } from '../lib/api';
 import { useAuth } from '../lib/auth';
 
 type S = Record<string, Record<string, any>>;
@@ -102,10 +102,10 @@ const GROUPS: Array<{ title: string; hint?: string; fields: Field[] }> = [
 
 export default function Settings() {
   const { refresh, me } = useAuth();
-  const [s, setS] = useState<S | null>(null);
+  const [s, setS] = useState<S | null>(() => cached<S>('/settings'));
   const [msg, setMsg] = useState('');
-  const [calls, setCalls] = useState<any[]>([]);
-  const [memories, setMemories] = useState<any[]>([]);
+  const [calls, setCalls] = useState<any[]>(() => cached<any[]>('/calls') ?? []);
+  const [memories, setMemories] = useState<any[]>(() => cached<any[]>('/memories') ?? []);
 
   useEffect(() => {
     void api<S>('/settings').then(setS);

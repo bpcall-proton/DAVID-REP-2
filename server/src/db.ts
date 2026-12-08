@@ -165,6 +165,7 @@ function migrate(db: SqliteDB) {
   add('memories', 'kind', "TEXT NOT NULL DEFAULT 'nota'");
   add('memories', 'source', "TEXT NOT NULL DEFAULT 'conversazione'");
   add('users', 'firebase_uid', 'TEXT');
+  add('transactions', 'measured', 'INTEGER NOT NULL DEFAULT 0');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS appointments_google ON appointments (user_id, google_event_id) WHERE google_event_id IS NOT NULL');
   if ((db.pragma('user_version', { simple: true }) as number) < 1) {
     renameToSofia(db);
