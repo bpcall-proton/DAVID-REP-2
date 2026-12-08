@@ -18,6 +18,9 @@ export interface Appt {
   google_event_id: string | null;
 }
 
+/** Sul telefono la tastiera si apre solo quando si tocca un campo. */
+const touch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
+
 /** Creazione e modifica di un appuntamento (come la finestra evento di Google Calendar). */
 export default function EventModal({ appt, start, onClose, onSaved }: { appt?: Appt; start?: Date; onClose: () => void; onSaved: () => void }) {
   const s0 = appt ? new Date(appt.starts_at) : start ?? new Date();
@@ -93,7 +96,7 @@ export default function EventModal({ appt, start, onClose, onSaved }: { appt?: A
         <button type="button" className="side-close" onClick={onClose}>
           ×
         </button>
-        <input className="modal-title" autoFocus placeholder="Aggiungi titolo" value={f.title} onChange={(e) => set('title', e.target.value)} />
+        <input className="modal-title" autoFocus={!appt && !touch} placeholder="Aggiungi titolo" value={f.title} onChange={(e) => set('title', e.target.value)} />
         <div className="modal-row">
           <input type="date" value={f.date} onChange={(e) => setF((x) => ({ ...x, date: e.target.value, endDate: e.target.value > x.endDate ? e.target.value : x.endDate }))} />
           {!f.allDay && <input type="time" value={f.from} onChange={(e) => set('from', e.target.value)} />}
