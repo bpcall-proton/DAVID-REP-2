@@ -161,6 +161,9 @@ describe('API', () => {
     expect(svc.json().subscription.status).toBe('trial');
     expect((await app.inject({ method: 'POST', url: '/api/service/checkout', headers: h, payload: { type: 'plan', id: 'start' } })).json().ok).toBe(true);
     expect((await app.inject({ method: 'POST', url: '/api/service/checkout', headers: h, payload: { type: 'topup', amountCents: 100 } })).statusCode).toBe(400);
+    const bad = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: 'non-una-email', name: 'X', password: 'password-lunga' } });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error).toContain('email');
     // 10 minuti di prova + 60 del piano Start = 70
     expect((await app.inject({ url: '/api/service', headers: h })).json().subscription.minutes_left).toBe(70);
     expect((await app.inject({ url: '/api/admin/stats', headers: h })).statusCode).toBe(403);
