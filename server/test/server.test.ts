@@ -152,7 +152,7 @@ describe('voce GPT-Live', () => {
       const r = await app.inject({ method: 'POST', url: '/api/live/session', headers: h, payload: { sdp: 'v=0 offer sdp' } });
       expect(r.json()).toMatchObject({ api: 'realtime', model: 'gpt-realtime-2.1', sdp: 'v=0 diretta' });
       expect(urls).toHaveLength(1);
-      for (const t of ['server_vad', '"silence_duration_ms":500', '"create_response":true', 'ask_luna', 'create_appointment', 'gpt-4o-mini-transcribe'])
+      for (const t of ['server_vad', '"silence_duration_ms":500', '"create_response":true', 'ask_luna', 'end_conversation', 'mia figlia', 'create_appointment', 'gpt-4o-mini-transcribe'])
         expect(body).toContain(t);
       const luna = await app.inject({ method: 'POST', url: '/api/tools/call', headers: h, payload: { name: 'ask_luna', args: { request: 'organizza la settimana' } } });
       expect(luna.json()).toMatchObject({ output: { answer: 'Fatto, ho organizzato tutto.' }, usage: { backend_in: 60, backend_cached: 40, backend_out: 20 } });
