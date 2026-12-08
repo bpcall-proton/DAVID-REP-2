@@ -96,7 +96,7 @@ export default function EventModal({ appt, start, onClose, onSaved }: { appt?: A
         <button type="button" className="side-close" onClick={onClose}>
           ×
         </button>
-        <input className="modal-title" autoFocus={!appt && !touch} placeholder="Aggiungi titolo" value={f.title} onChange={(e) => set('title', e.target.value)} />
+        <input className="modal-title" autoFocus={!touch} placeholder="Aggiungi titolo" value={f.title} onChange={(e) => set('title', e.target.value)} />
         <div className="modal-row">
           <input type="date" value={f.date} onChange={(e) => setF((x) => ({ ...x, date: e.target.value, endDate: e.target.value > x.endDate ? e.target.value : x.endDate }))} />
           {!f.allDay && <input type="time" value={f.from} onChange={(e) => set('from', e.target.value)} />}
