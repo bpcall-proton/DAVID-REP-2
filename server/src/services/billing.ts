@@ -291,8 +291,10 @@ export async function consumeCredits(db: DB, userId: number, credits: number, de
   if (credits <= 0) return true;
   const sub = await getSubscription(db, userId);
   if (sub.credits_left < credits) return false;
-  await addTransaction(db, { user_id: userId, kind: 'usage_ai', description, credits: -credits, provider_cost_cents: credits * PROVIDER_CENTS_PER_CREDIT });
-  await db.adjust('subscriptions', userId, { credits_left: -credits }, 0);
+  await Promise.all([
+    addTransaction(db, { user_id: userId, kind: 'usage_ai', description, credits: -credits, provider_cost_cents: credits * PROVIDER_CENTS_PER_CREDIT }),
+    db.adjust('subscriptions', userId, { credits_left: -credits }, 0),
+  ]);
   return true;
 }
 

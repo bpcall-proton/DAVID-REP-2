@@ -510,6 +510,8 @@ describe('Sofia: nome e memoria', () => {
     expect(await knownCallerNote(db, u, '+393339998877', tz)).toBe('');
     const s = await getSettings(db, u);
     expect(buildInstructions('telefono', s)).toContain('recapito telefonico per eventuali variazioni');
+    expect(buildInstructions('web', s)).toContain('Discoteca');
+    expect(buildInstructions('web', s)).toContain('Non ripeterti');
   });
 });
 

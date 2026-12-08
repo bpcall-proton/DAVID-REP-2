@@ -26,10 +26,11 @@ export async function webSearch(db: DB, userId: number, query: string) {
 }
 
 export async function runTool(db: DB, userId: number, name: string, args: Args, channel: Channel): Promise<unknown> {
-  const s = await getSettings(db, userId);
-  const tz = s.profile.timezone;
   const cost = name === 'web_search' ? CREDIT_COST.web_search : name === 'delegate_task' ? CREDIT_COST.task : CREDIT_COST.tool;
-  if (!['open_panel', 'end_call', 'transfer_call'].includes(name) && !(await consumeCredits(db, userId, cost, `Strumento ${name}`))) {
+  const free = ['open_panel', 'end_call', 'transfer_call'].includes(name);
+  const [s, paid] = await Promise.all([getSettings(db, userId), free || consumeCredits(db, userId, cost, `Strumento ${name}`)]);
+  const tz = s.profile.timezone;
+  if (!paid) {
     return { error: 'Crediti AI esauriti: ricarica dalla Pagina Servizio.' };
   }
   const withLocal = <T extends { starts_at: string }>(a: T) => ({ ...a, quando: formatLocal(a.starts_at, tz) });
