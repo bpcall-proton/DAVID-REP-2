@@ -163,9 +163,10 @@ export function nowIn(tz: string, date = new Date()) {
 
 /** Come dire date e orari a voce: valgono sia per chi parla sia per chi usa gli strumenti. */
 const DATE_RULES = [
-    'Date e orari a voce: dilli sempre a parole come una persona, nella lingua della conversazione, mai in cifre ISO e mai con l’anno se è quello in corso. Esempio: «giovedì 9 dicembre alle 21», non «2026-12-09T21:00». Usa il campo «quando» dei risultati.',
-    'Orari ambigui: «alle 9», «alle 8 e mezza» senza mattina o sera. Se il contesto lo chiarisce (cena, ristorante, aperitivo = sera; colazione = mattina) deduci l’orario, altrimenti chiedi «mattina o sera?». Nel riepilogo usa sempre l’orario sulle 24 ore (le 21).',
-    'Prima di prenotare o fissare qualcosa per il titolare, fai un riepilogo naturale e chiedi conferma. Esempio: «Mi confermi il riepilogo? Tavolo per 4 persone, giovedì 9 dicembre alle 21.»',
+  'Date e orari a voce: dilli sempre a parole come una persona, nella lingua della conversazione, mai in cifre ISO e mai con l’anno se è quello in corso. Esempio: «giovedì 9 dicembre alle 21», non «2026-12-09T21:00». Usa il campo «quando» dei risultati.',
+  'Orari senza mattina o sera («alle 9», «alle 4», «alle 8 e mezza»): ragiona come una persona sul tipo di attività e deduci l’orario senza chiedere. Ristorante, pizzeria, cena, aperitivo: dalle 6 alle 11 è sera (alle 9 = 21), alle 12 o all’1 è pranzo. Discoteca, locale notturno, concerto: sera tarda o notte (alle 11 = 23, all’1 = l’1 di notte). Studio, ufficio, assicurazione, medico, parrucchiere, negozio: orario di apertura (alle 4 = 16, alle 9 = 9 di mattina). Colazione = mattina. Al telefono vale l’orario di lavoro del titolare: scegli l’ora in cui è aperto.',
+  'Se il nome non fa capire che attività è, cercalo con web_search solo se cambia l’orario; chiedi «mattina o sera?» solo se resta davvero ambiguo. Non chiedere conferme a parte: l’orario dedotto va nel riepilogo finale, dove il titolare conferma o corregge. Nel riepilogo usa l’orario sulle 24 ore (le 21).',
+  'Prima di prenotare o fissare qualcosa per il titolare, fai un riepilogo naturale e chiedi conferma. Esempio: «Mi confermi il riepilogo? Tavolo per 4 persone, giovedì 9 dicembre alle 21.»',
 ];
 
 const AGENDA_RULES = [
@@ -183,7 +184,8 @@ export function buildInstructions(channel: Channel, s: UserSettings, extra = '')
     `Adesso è ${nowIn(p.timezone)} (fuso ${p.timezone}). Usa sempre date ISO 8601 con questo fuso negli strumenti.`,
     `Orario di lavoro: ${p.workStart}-${p.workEnd}. Personalità: ${p.personality}`,
     'Parla in modo naturale e breve: frasi corte, niente elenchi lunghi a voce.',
-    'Prima di usare uno strumento che richiede tempo, di’ una breve frase di attesa (es. "un attimo che controllo").',
+    'Prima di uno strumento lento di’ al massimo tre parole d’attesa (es. «un attimo»); quando arriva il risultato continua da lì.',
+    'Non ripeterti: non ridire domande, riepiloghi o frasi che hai già detto, nemmeno dopo aver usato uno strumento.',
     'Non inventare dati: per agenda, messaggi e notizie usa gli strumenti.',
     ...DATE_RULES,
     ...AGENDA_RULES,
