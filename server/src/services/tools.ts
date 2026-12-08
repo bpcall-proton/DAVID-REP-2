@@ -1,7 +1,7 @@
 import { find, withDefaults, type DB } from '../store/index.js';
 import { config } from '../config.js';
 import { confirmBooking } from './scheduler.js';
-import { cancelAppointment, createAppointment, formatLocal, freeSlots, listAppointments, updateAppointment } from './agenda.js';
+import { cancelAppointment, checkAvailability, createAppointment, formatLocal, freeSlots, listAppointments, updateAppointment } from './agenda.js';
 import { CREDIT_COST, consumeCredits } from './billing.js';
 import { sendAndStore } from './mailbox.js';
 import { getSettings } from './settings.js';
@@ -37,8 +37,11 @@ export async function runTool(db: DB, userId: number, name: string, args: Args, 
     case 'list_appointments': {
       const from = args.from ? new Date(args.from) : new Date();
       const to = args.to ? new Date(args.to) : new Date(from.getTime() + 7 * 86400000);
-      return (await listAppointments(db, userId, from, to)).map(withLocal);
+      const list = (await listAppointments(db, userId, from, to)).map(withLocal);
+      return { totale: list.length, appuntamenti: list, ...(list.length ? {} : { nota: 'Nessun appuntamento in questo periodo.' }) };
     }
+    case 'check_availability':
+      return checkAvailability(db, userId, args.starts_at, args.duration_minutes ?? 30, s.profile.workStart, s.profile.workEnd, tz);
     case 'find_free_slots':
       return (await freeSlots(db, userId, args.date, args.duration_minutes ?? 30, s.profile.workStart, s.profile.workEnd, tz))
         .slice(0, 8)

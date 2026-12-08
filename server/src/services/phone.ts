@@ -7,6 +7,7 @@ import { addUsage, canUseVoice, consumeMinutes, emptyUsage, getSubscription, usa
 import { sendMail } from './mailer.js';
 import { openaiFor, openaiKeyFor, voiceFor } from './openai.js';
 import { activeUsers, allUserSettings, getSettings, type UserSettings } from './settings.js';
+import { knownCallerNote } from './agenda.js';
 import { runTool } from './tools.js';
 import { normalizePhone } from './whatsapp.js';
 import { summarize } from './textAgent.js';
@@ -58,7 +59,7 @@ export async function handleIncomingCall(db: DB, data: { call_id: string; sip_he
   const s = await getSettings(db, userId);
   const extra = outbound
     ? `Questa è una chiamata IN USCITA che fai tu verso ${outbound.phone} per conto del titolare. Obiettivo: ${outbound.goal}. Presentati come assistente virtuale e vai dritto all’obiettivo.`
-    : `Il chiamante ha il numero ${from || 'sconosciuto'}.`;
+    : `Il chiamante ha il numero ${from || 'sconosciuto'}. ${from ? await knownCallerNote(db, userId, from, s.profile.timezone) : ''}`;
   await client.realtime.calls.accept(data.call_id, {
     type: 'realtime',
     model: config.realtimeModel,

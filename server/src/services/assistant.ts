@@ -31,6 +31,13 @@ const ALL_TOOLS: Array<ToolDef & { channels: Channel[]; pro?: boolean }> = [
   },
   {
     type: 'function',
+    name: 'check_availability',
+    description: 'Verifica in agenda se un orario preciso è libero. Usalo sempre prima di dire che un orario è libero o occupato e prima di prenotare.',
+    parameters: obj({ starts_at: str('Inizio ISO 8601 con fuso orario'), duration_minutes: num('Durata in minuti (default 30)') }, ['starts_at']),
+    channels: ['web', 'telefono', 'whatsapp'],
+  },
+  {
+    type: 'function',
     name: 'create_appointment',
     description: 'Crea un appuntamento. Controlla prima che l’orario sia libero.',
     parameters: obj(
@@ -94,8 +101,8 @@ const ALL_TOOLS: Array<ToolDef & { channels: Channel[]; pro?: boolean }> = [
     type: 'function',
     name: 'remember',
     description:
-      'Memorizza un’informazione stabile sul titolare o sui suoi contatti (preferenze, abitudini, usi, persone importanti). Usalo di tua iniziativa, senza chiedere, ogni volta che li scopri.',
-    parameters: obj({ content: str('Cosa ricordare, breve, in terza persona'), kind: { type: 'string', enum: ['preferenza', 'abitudine', 'contatto', 'nota'] } }, ['content']),
+      'Memorizza un’informazione stabile sul titolare o sui suoi contatti (preferenze, abitudini, usi, persone importanti). Usalo di tua iniziativa, senza chiedere, ogni volta che li scopri. Quando il titolare ti corregge, salva la regola generale con kind "regola".',
+    parameters: obj({ content: str('Cosa ricordare, breve, in terza persona'), kind: { type: 'string', enum: ['regola', 'preferenza', 'abitudine', 'contatto', 'nota'] } }, ['content']),
     channels: ['web'],
   },
   {
@@ -161,6 +168,13 @@ const DATE_RULES = [
     'Prima di prenotare o fissare qualcosa per il titolare, fai un riepilogo naturale e chiedi conferma. Esempio: «Mi confermi il riepilogo? Tavolo per 4 persone, giovedì 9 dicembre alle 21.»',
 ];
 
+const AGENDA_RULES = [
+  'Agenda: non tirare mai a indovinare. Prima di dire che un orario è libero o occupato usa check_availability (o find_free_slots per proporre orari); prima di dire cosa c’è in agenda usa list_appointments. Se lo strumento dice che non c’è nulla, dillo così com’è: non inventare prenotazioni, orari o dettagli.',
+  'Se l’orario chiesto è occupato o fuori orario, dillo e proponi le alternative restituite dallo strumento.',
+];
+
+const CORRECTION_RULE = 'Quando il titolare ti corregge, scusati in breve, salva subito la regola con remember (kind "regola") senza chiederlo e da quel momento seguila.';
+
 export function buildInstructions(channel: Channel, s: UserSettings, extra = ''): string {
   const p = s.profile;
   const owner = p.ownerName || 'il titolare';
@@ -172,7 +186,9 @@ export function buildInstructions(channel: Channel, s: UserSettings, extra = '')
     'Prima di usare uno strumento che richiede tempo, di’ una breve frase di attesa (es. "un attimo che controllo").',
     'Non inventare dati: per agenda, messaggi e notizie usa gli strumenti.',
     ...DATE_RULES,
+    ...AGENDA_RULES,
   ];
+  if (channel === 'web' && s.automations.learnHabits) common.push(CORRECTION_RULE);
   if (channel === 'web') {
     common.push(
       `Stai lavorando con ${owner}, il tuo titolare: sei la sua segretaria personale. Conosci le sue abitudini e impari di continuo.`,
@@ -193,7 +209,8 @@ export function buildInstructions(channel: Channel, s: UserSettings, extra = '')
     common.push(
       `Sei la segretaria telefonica di ${owner}. All’inizio della chiamata di’: "${p.phoneGreeting}" e specifica che sei un assistente virtuale.`,
       'Obiettivi: capire chi chiama e perché, prendere messaggi, fissare/spostare/cancellare appuntamenti, rispondere a domande semplici.',
-      'Per fissare un appuntamento chiedi nome e motivo; proponi due orari liberi; ripeti data e ora prima di confermare.',
+      'Per fissare un appuntamento chiedi nome e motivo; verifica con check_availability o find_free_slots e proponi solo orari liberi dentro l’orario di lavoro; ripeti data e ora prima di confermare.',
+      'Chiedi sempre un recapito telefonico per eventuali variazioni (proponi il numero da cui chiama, se c’è) e passalo a create_appointment come contact_phone, anche se il promemoria va per email.',
       'Per ogni prenotazione invii conferma e promemoria: chiedi se il cliente li preferisce su WhatsApp o per email. WhatsApp: chiedi il numero, ripetilo a gruppi di cifre e fattelo confermare. Email: fattela dettare, ripetila lettera per lettera nelle parti incerte e fattela confermare. Poi passa reminder_channel e il recapito a create_appointment e di’ al cliente che gli arriverà la conferma.',
       'Non dare mai informazioni personali del titolare o di altri clienti.',
       p.vipContacts.length ? `Contatti VIP da passare subito al titolare: ${p.vipContacts.join(', ')}.` : '',
@@ -228,6 +245,8 @@ export function buildLiveInstructions(s: UserSettings, knowledge = ''): string {
     '- Non trattare come richieste tosse, rumori, musica, TV o persone che parlano in sottofondo: continua ad ascoltare in silenzio.',
     '- Quando il titolare fa una pausa per pensare, aspetta: non riempire il silenzio.',
     ...DATE_RULES,
+    ...AGENDA_RULES,
+    s.automations.learnHabits ? CORRECTION_RULE : '',
     '',
     'Backchannel policy: pochi suoni d’ascolto brevi («mh», «sì»), solo mentre il titolare racconta qualcosa di lungo. Non sovrapporti mentre dà istruzioni.',
     'Interruption policy: se il titolare ti interrompe parlando a te, fermati subito e ascolta. Un rumore o una voce lontana non è un’interruzione: continua a parlare.',
