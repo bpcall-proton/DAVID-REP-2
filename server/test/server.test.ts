@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 process.env.NODE_ENV = 'test';
+process.env.VOICE_MODE = 'legacy';
 process.env.APP_SECRET = 'test-secret';
 process.env.ADMIN_EMAIL = 'admin@test.it';
 process.env.ADMIN_PASSWORD = 'admin-password ';
@@ -115,6 +116,18 @@ describe('voce GPT-Live', () => {
     expect(realtimeBody).toContain('semantic_vad');
     expect(realtimeBody).toContain('"eagerness":"low"');
     expect(realtimeBody).toContain('far_field');
+  });
+
+  it('NOVA disattiva le risposte automatiche e conserva il modello di NOVA 5.4', async () => {
+    const { novaSession } = await import('../src/services/novaVoice.js');
+    const s = await getSettings(db, await newUser('nova-prompt@a.it'));
+    const session = novaSession(s);
+    expect(session.model).toBe('gpt-realtime-2.1');
+    expect(session.audio.output.voice).toBe('marin');
+    expect(session.audio.input.transcription.model).toBe('gpt-4o-mini-transcribe');
+    expect(session.audio.input.turn_detection).toMatchObject({ type: 'server_vad', silence_duration_ms: 850, create_response: false, interrupt_response: false });
+    expect(session.audio.input.transcription).not.toHaveProperty('language');
+    expect(session.tool_choice).toBe('none');
   });
 
   it('istruzioni e strumenti di Sofia per GPT-Live', async () => {

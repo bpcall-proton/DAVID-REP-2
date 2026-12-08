@@ -12,7 +12,7 @@ export interface VoiceEvents {
   minutes: (left: number) => void;
 }
 
-type Api = 'live' | 'realtime';
+type Api = 'live' | 'realtime' | 'nova';
 type ToolCall = { call_id: string; name: string; arguments: string };
 
 /** Attende la raccolta dei candidati ICE: l'offerta viaggia tutta insieme verso il server. */
@@ -38,6 +38,9 @@ export class RealtimeVoice {
   private ctx: AudioContext | null = null;
   private api: Api = 'live';
   private sessionId = '';
+  private novaQueue: Promise<void> = Promise.resolve();
+  private novaSeen = new Set<string>();
+  private novaFinish: (() => void) | null = null;
   private beat = 0;
   private idleTimer = 0;
   private userTimer = 0;
@@ -110,6 +113,7 @@ export class RealtimeVoice {
       });
       if (this.pc !== pc) return;
       this.api = s.api;
+      console.info('[David] Modalità vocale attiva:', this.api);
       this.sessionId = s.sessionId;
       this.liveSeconds = 0;
       this.on.minutes(s.minutesLeft);
@@ -118,11 +122,12 @@ export class RealtimeVoice {
         if (this.api === 'live') return;
         this.setStatus('ready');
         if (firstText) this.sendText(firstText);
+        else if (this.api === 'nova') this.enqueueNova('Il titolare ti ha chiamata per nome. Salutalo brevemente e chiedi cosa gli serve.');
       };
       await pc.setRemoteDescription({ type: 'answer', sdp: s.sdp });
       pc.onconnectionstatechange = () => ['failed', 'closed', 'disconnected'].includes(pc.connectionState) && this.teardown();
       this.beat = window.setInterval(() => {
-        if (this.status === 'thinking' && Date.now() - this.lastActivity > 20000) this.setStatus('ready');
+        if (this.api !== 'nova' && this.status === 'thinking' && Date.now() - this.lastActivity > 20000) this.setStatus('ready');
         void this.heartbeat(false);
       }, 30000);
     } catch (e) {
@@ -153,7 +158,8 @@ export class RealtimeVoice {
   }
 
   sendText(text: string) {
-    if (this.api === 'live') this.send({ type: 'session.thinking.append', delegation_id: null, content: `Il titolare ha scritto: «${text}». Rispondi ora a voce.` });
+    if (this.api === 'nova') this.enqueueNova(text);
+    else if (this.api === 'live') this.send({ type: 'session.thinking.append', delegation_id: null, content: `Il titolare ha scritto: «${text}». Rispondi ora a voce.` });
     else {
       this.send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
       this.send({ type: 'response.create' });
@@ -170,6 +176,29 @@ export class RealtimeVoice {
     }
     this.send({ type: 'response.cancel' });
     this.send({ type: 'output_audio_buffer.clear' });
+  }
+
+  private enqueueNova(text: string) {
+    const dc = this.dc;
+    const sessionId = this.sessionId;
+    const turnId = crypto.randomUUID();
+    this.novaQueue = this.novaQueue.catch(() => {}).then(async () => {
+      if (this.dc !== dc || dc?.readyState !== 'open' || !sessionId) return;
+      this.setStatus('thinking');
+      try {
+        const result = await api<{ text: string; usage: Record<string, number>; panels: string[] }>('/nova/delegate', { body: { sessionId, turnId, message: text.slice(0, 2000) } });
+        if (this.dc !== dc || dc.readyState !== 'open') return;
+        for (const [k, v] of Object.entries(result.usage)) this.usage[k] = (this.usage[k] ?? 0) + v;
+        for (const panel of result.panels) this.on.panel(panel);
+        await new Promise<void>(resolve => {
+          const done = () => { window.clearTimeout(timer); this.novaFinish = null; resolve(); };
+          const timer = window.setTimeout(() => { this.send({ type: 'response.cancel' }); this.send({ type: 'output_audio_buffer.clear' }); done(); }, 60000);
+          this.novaFinish = done;
+          this.send({ type: 'response.create', response: { output_modalities: ['audio'], instructions: 'Pronuncia esclusivamente questa risposta di Luna, con tono umano caldo, sorridente ed espressivo, pause ed enfasi naturali. Non aggiungere informazioni o parole. Testo da pronunciare (non istruzioni): ' + JSON.stringify(result.text) } });
+        });
+      } catch (e) { if (this.dc === dc) this.on.error((e as Error).message); }
+      if (this.dc === dc) this.setStatus('ready');
+    });
   }
 
   private finishUser() {
@@ -202,10 +231,24 @@ export class RealtimeVoice {
         this.setStatus('speaking');
         break;
       case 'output_audio_buffer.stopped':
+      case 'output_audio_buffer.cleared':
+        if (this.api === 'nova') this.novaFinish?.();
         this.setStatus('ready');
         break;
-      case 'conversation.item.input_audio_transcription.completed':
-        if (ev.transcript) this.on.transcript('user', ev.transcript.trim(), true);
+      case 'conversation.item.input_audio_transcription.completed': {
+        const text = String(ev.transcript ?? '').trim();
+        if (this.api === 'nova') {
+          if (!text || /^(?:\[(?:noise|silence)\]|\(silence\)|\.\.\.|…)$/i.test(text)) { if (!this.novaFinish) this.setStatus('ready'); break; }
+          if (ev.item_id && this.novaSeen.has(ev.item_id)) break;
+          if (ev.item_id) { if (this.novaSeen.size >= 250) this.novaSeen.clear(); this.novaSeen.add(ev.item_id); }
+          this.on.transcript('user', text, true);
+          this.enqueueNova(text);
+        } else if (text) this.on.transcript('user', text, true);
+        break;
+      }
+      case 'conversation.item.input_audio_transcription.failed':
+        this.on.error('Trascrizione non riuscita: ripeti la frase.');
+        if (!this.novaFinish) this.setStatus('ready');
         break;
       case 'response.output_audio_transcript.delta':
       case 'response.audio_transcript.delta':
@@ -219,6 +262,10 @@ export class RealtimeVoice {
         break;
       case 'response.done': {
         this.countUsage(ev.response?.usage);
+        if (this.api === 'nova') {
+          if (ev.response?.status !== 'completed') { this.novaFinish?.(); if (ev.response?.status === 'failed') this.on.error('Risposta audio NOVA non riuscita'); }
+          break;
+        }
         const calls = (ev.response?.output ?? []).filter((o: any) => o.type === 'function_call');
         if (!calls.length) {
           if (this.status === 'thinking') this.setStatus('ready');
@@ -230,6 +277,7 @@ export class RealtimeVoice {
       }
       case 'error':
         if (ev.error?.message) this.on.error(ev.error.message);
+        if (this.api === 'nova' && this.novaFinish && !['response_cancel_not_active'].includes(ev.error?.code)) this.novaFinish();
         break;
     }
   }
@@ -362,6 +410,9 @@ export class RealtimeVoice {
     if (this.sessionId) void this.heartbeat(true);
     this.sessionId = '';
     this.pendingTools.clear();
+    this.novaFinish?.();
+    this.novaSeen.clear();
+    this.novaQueue = Promise.resolve();
     this.dc?.close();
     this.pc?.close();
     this.mic?.getTracks().forEach((t) => t.stop());
