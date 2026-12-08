@@ -3,6 +3,9 @@
  * Fino alla parola di attivazione non si apre nessuna sessione GPT Realtime: nessun minuto né credito consumato.
  * Per la produzione si consiglia Picovoice Porcupine (riconoscimento sul dispositivo, nessun audio inviato fuori).
  */
+import { Capacitor } from '@capacitor/core';
+import { SpeechRecognition as NativeSpeech } from '@capacitor-community/speech-recognition';
+
 type Rec = {
   lang: string;
   continuous: boolean;
@@ -17,7 +20,10 @@ type Rec = {
 
 const Recognition: (new () => Rec) | undefined = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
 
-export const wakeWordSupported = Boolean(Recognition);
+/** Nell'app Android la WebView non ha il riconoscimento del browser: si usa quello del telefono. */
+const native = Capacitor.isNativePlatform();
+
+export const wakeWordSupported = native || Boolean(Recognition);
 
 const variants = (word: string) => {
   const w = word.toLowerCase().trim();
@@ -43,21 +49,28 @@ export class WakeWord {
     private lang = 'it-IT',
   ) {}
 
+  /** Testo dopo la parola di attivazione, oppure null se non c'è. */
+  private match(text: string): string | null {
+    const t = text.toLowerCase();
+    const hit = variants(this.word).find((w) => new RegExp(`(^|\\s)${w}([\\s,.!?]|$)`).test(t));
+    if (!hit) return null;
+    return t.slice(t.indexOf(hit) + hit.length).replace(/^[\s,.!?]+/, '').trim();
+  }
+
   start() {
-    if (!Recognition || this.active) return;
+    if (this.active) return;
+    if (native) return void this.startNative();
+    if (!Recognition) return;
     this.active = true;
     const rec = new Recognition();
     rec.lang = this.lang;
     rec.continuous = true;
     rec.interimResults = true;
-    const words = variants(this.word);
     rec.onresult = (e: any) => {
       for (let i = e.resultIndex; i < e.results.length; i++) {
-        const text: string = e.results[i][0].transcript.toLowerCase();
-        const hit = words.find((w) => new RegExp(`(^|\\s)${w}([\\s,.!?]|$)`).test(text));
-        if (!hit || !e.results[i].isFinal || Date.now() < this.cooldown) continue;
+        const rest = this.match(e.results[i][0].transcript);
+        if (rest === null || !e.results[i].isFinal || Date.now() < this.cooldown) continue;
         this.cooldown = Date.now() + 2500;
-        const rest = text.slice(text.indexOf(hit) + hit.length).replace(/^[\s,.!?]+/, '').trim();
         this.wake(rest);
       }
     };
@@ -76,6 +89,38 @@ export class WakeWord {
     };
     this.rec = rec;
     this.safeStart();
+  }
+
+  /** Ascolto a frasi con il riconoscitore del telefono: ogni frase finita si controlla e si riparte. */
+  private async startNative() {
+    this.active = true;
+    try {
+      const perm = await NativeSpeech.requestPermissions();
+      if (perm.speechRecognition !== 'granted' || !(await NativeSpeech.available()).available) {
+        this.active = false;
+        return;
+      }
+    } catch {
+      this.active = false;
+      return;
+    }
+    while (this.active) {
+      let heard: string[] = [];
+      try {
+        heard = (await NativeSpeech.start({ language: this.lang, maxResults: 3, partialResults: false, popup: false })).matches ?? [];
+      } catch {
+        /* silenzio o nessuna parola riconosciuta: si riascolta */
+      }
+      if (!this.active) break;
+      const rest = heard.map((h) => this.match(h)).find((r) => r !== null);
+      if (rest != null) {
+        this.active = false;
+        await NativeSpeech.stop().catch(() => undefined);
+        this.onWake(rest);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
   }
 
   private safeStart() {
@@ -102,6 +147,7 @@ export class WakeWord {
 
   stop() {
     this.active = false;
+    if (native) void NativeSpeech.stop().catch(() => undefined);
     document.removeEventListener('pointerdown', this.retryOnTap);
     this.rec?.abort();
     this.rec = null;

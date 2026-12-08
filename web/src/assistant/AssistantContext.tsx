@@ -4,6 +4,7 @@ import HoloAvatar, { type AvatarControls, type AvatarState } from '../avatar/Hol
 import PortraitAvatar from '../avatar/PortraitAvatar';
 import { RealtimeVoice, type VoiceStatus } from '../voice/realtime';
 import { WakeWord, wakeWordSupported } from '../voice/wakeword';
+import { askMicOnce } from '../voice/mic';
 import { useAuth } from '../lib/auth';
 import { api } from '../lib/api';
 
@@ -110,6 +111,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => () => voice.disconnect(), [voice]);
+
+  useEffect(() => void askMicOnce(), []);
 
   // A fine conversazione Sofia impara dal dialogo (preferenze, abitudini) in background.
   useEffect(() => {
