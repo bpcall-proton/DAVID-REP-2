@@ -1,3 +1,4 @@
+import { config } from '../config.js';
 import type { UserSettings } from './settings.js';
 
 export type Channel = 'web' | 'telefono' | 'whatsapp';
@@ -244,7 +245,7 @@ export function buildLiveInstructions(s: UserSettings, knowledge = ''): string {
 export function realtimeAudioInput(s: UserSettings, channel: Channel) {
   return {
     noise_reduction: { type: channel === 'telefono' ? ('near_field' as const) : ('far_field' as const) },
-    transcription: { model: 'gpt-transcribe', language: s.profile.language || 'it' },
+    transcription: { model: config.transcribeModel, language: s.profile.language || 'it' },
     turn_detection: { type: 'semantic_vad' as const, eagerness: 'low' as const, interrupt_response: true, create_response: true },
   };
 }

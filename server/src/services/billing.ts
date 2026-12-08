@@ -67,7 +67,7 @@ export interface RealtimeUsage {
 type TokenKey = 'text_in' | 'text_cached' | 'audio_in' | 'audio_cached' | 'text_out' | 'audio_out';
 type BackendKey = 'backend_in' | 'backend_cached' | 'backend_out';
 
-/** Listino OpenAI gpt-realtime in USD per milione di token (sovrascrivibile con REALTIME_USD_PER_M in JSON). */
+/** Listino OpenAI gpt-realtime (anche 2.1) in USD per milione di token (sovrascrivibile con REALTIME_USD_PER_M in JSON). */
 export const REALTIME_USD_PER_M: Record<TokenKey, number> = {
   text_in: 4,
   text_cached: 0.4,
