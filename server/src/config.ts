@@ -13,6 +13,11 @@ export const config = {
   adminPassword: env.ADMIN_PASSWORD?.trim() ?? '',
   openaiKey: env.OPENAI_API_KEY ?? '',
   realtimeModel: env.REALTIME_MODEL ?? 'gpt-realtime',
+  voiceMode: env.VOICE_MODE ?? 'nova',
+  novaRealtimeModel: env.NOVA_REALTIME_MODEL ?? 'gpt-realtime-2.1',
+  novaReasoningModel: env.NOVA_REASONING_MODEL ?? 'gpt-6-luna',
+  novaTranscribeModel: env.NOVA_TRANSCRIBE_MODEL ?? 'gpt-4o-mini-transcribe',
+  novaVoice: env.NOVA_VOICE ?? 'marin',
   /** Voce web con GPT-Live (vuoto = solo GPT Realtime); se OpenAI rifiuta la sessione Live si torna a GPT Realtime. */
   liveModel: env.LIVE_MODEL ?? 'gpt-live-1.1',
   /** Modello che ragiona e usa gli strumenti dietro GPT-Live. */

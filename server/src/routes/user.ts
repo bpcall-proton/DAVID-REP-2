@@ -27,6 +27,7 @@ import {
 } from '../services/billing.js';
 import { openaiFor, voiceFor } from '../services/openai.js';
 import { getPublicSettings, getSettings, saveSettings } from '../services/settings.js';
+import { novaSession, novaReply, type NovaMessage } from '../services/novaVoice.js';
 import { runTool } from '../services/tools.js';
 import { learnFromConversation, ownerKnowledge } from '../services/memory.js';
 
@@ -34,7 +35,7 @@ type Guard = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 
 /** Sessioni vocali aperte: condivise tra le istanze del server, scadono dopo 15 minuti senza battito. */
 const VOICE_TTL = 15 * 60000;
-type VoiceSession = { userId: number; lastBeat: number };
+type VoiceSession = { userId: number; lastBeat: number; mode?: string };
 
 export async function billVoice(db: DB, sessionId: string, userId: number, now = Date.now(), usage?: RealtimeUsage) {
   const v = await kvGet<VoiceSession>(db, `voice:${sessionId}`);
@@ -302,9 +303,9 @@ export const userRoutes =
       tools: toolsFor('web', s) as any,
     });
 
-    const openVoice = async (userId: number) => {
+    const openVoice = async (userId: number, mode?: string) => {
       const sessionId = randomUUID();
-      await kvSet(db, `voice:${sessionId}`, { userId, lastBeat: Date.now() }, VOICE_TTL);
+      await kvSet(db, `voice:${sessionId}`, { userId, lastBeat: Date.now(), mode }, VOICE_TTL);
       return { sessionId, minutesLeft: (await getSubscription(db, userId)).minutes_left };
     };
 
@@ -318,6 +319,10 @@ export const userRoutes =
       const opening = firstText?.trim()
         ? `Il titolare ti ha appena chiamata per nome e ha detto: «${firstText.trim()}». Rispondi subito a questo.`
         : 'Il titolare ti ha appena chiamata per nome: salutalo con calore in una frase breve e chiedi cosa gli serve.';
+      if (config.voiceMode === 'nova') {
+        const res = await client.realtime.calls.create({ sdp, session: novaSession(s) as any });
+        return { api: 'nova', model: config.novaRealtimeModel, sdp: await res.text(), ...(await openVoice(uid(req), 'nova')) };
+      }
       if (config.liveModel) {
         try {
           const live = await client.live.create({
@@ -363,10 +368,27 @@ export const userRoutes =
       return { clientSecret: secret.value, model: config.realtimeModel, ...(await openVoice(uid(req))) };
     });
 
+    app.post('/nova/delegate', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
+      const { sessionId, turnId, message } = z.object({ sessionId: z.string().uuid(), turnId: z.string().uuid(), message: z.string().trim().min(1).max(2000) }).parse(req.body);
+      const userId = uid(req);
+      const session = await kvGet<VoiceSession & { mode?: string }>(db, `voice:${sessionId}`);
+      if (!session || session.userId !== userId || session.mode !== 'nova') return reply.code(403).send({ error: 'Sessione NOVA non valida' });
+      if (!(await canUseVoice(db, userId))) return reply.code(402).send({ error: 'Minuti esauriti' });
+      if (!(await db.claim(`nova-turn:${sessionId}:${turnId}`, VOICE_TTL))) return reply.code(409).send({ error: 'Turno già elaborato o in corso: controlla il risultato prima di ripetere.' });
+      const key = `nova-history:${sessionId}`;
+      const history = (await kvGet<NovaMessage[]>(db, key)) ?? [];
+      const result = await novaReply(db, userId, history, message, await ownerKnowledge(db, userId));
+      await kvSet(db, key, [...history, { role: 'user', content: message }, { role: 'assistant', content: result.text }].slice(-24), VOICE_TTL);
+      return result;
+    });
+
     app.post('/realtime/heartbeat', async (req) => {
       const { sessionId, end, usage } = z.object({ sessionId: z.string(), end: z.boolean().optional(), usage: usageSchema }).parse(req.body);
       const sub = await billVoice(db, sessionId, uid(req), Date.now(), usage);
-      if (end) await kvDelete(db, `voice:${sessionId}`);
+      if (end) {
+        const v = await kvGet<VoiceSession>(db, `voice:${sessionId}`);
+        if (v?.userId === uid(req)) { await kvDelete(db, `voice:${sessionId}`); await kvDelete(db, `nova-history:${sessionId}`); }
+      }
       const minutesLeft = sub?.minutes_left ?? (await getSubscription(db, uid(req))).minutes_left;
       return { minutesLeft, lowMinutes: (await getPricing(db)).lowMinutes, stop: minutesLeft <= 0 };
     });
