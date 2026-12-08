@@ -4,6 +4,7 @@ import { api, getToken, setToken } from './api';
 export interface Me {
   user: { id: number; email: string; name: string; role: 'user' | 'admin' };
   subscription: { plan_id: string | null; minutes_left: number; credits_left: number; renews_at: string | null; status: string };
+  lowMinutes: number;
   profile: { assistantName: string; wakeWord: string; ownerName: string; avatarUrl: string; avatarStyle: 'ologramma' | '3d' };
   engineMode: 'veloce' | 'pro';
 }

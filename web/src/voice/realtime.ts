@@ -23,6 +23,8 @@ export class RealtimeVoice {
   private beat = 0;
   private idleTimer = 0;
   private assistantText = '';
+  /** Token consumati dall'ultimo battito: il server li usa per misurare il costo reale. */
+  private usage: Record<string, number> = {};
   lipsync: LipSync | null = null;
   status: VoiceStatus = 'off';
 
@@ -98,7 +100,9 @@ export class RealtimeVoice {
   private async heartbeat(end: boolean) {
     if (!this.sessionId) return;
     try {
-      const r = await api<{ minutesLeft: number; stop: boolean }>('/realtime/heartbeat', { body: { sessionId: this.sessionId, end } });
+      const usage = this.usage;
+      this.usage = {};
+      const r = await api<{ minutesLeft: number; stop: boolean }>('/realtime/heartbeat', { body: { sessionId: this.sessionId, end, usage } });
       this.on.minutes(r.minutesLeft);
       if (r.stop && !end) {
         this.on.error('Minuti esauriti: rinnova dalla Pagina Servizio.');
@@ -154,6 +158,7 @@ export class RealtimeVoice {
         this.assistantText = '';
         break;
       case 'response.done': {
+        this.countUsage(ev.response?.usage);
         const calls = (ev.response?.output ?? []).filter((o: any) => o.type === 'function_call');
         if (!calls.length) {
           if (this.status === 'thinking') this.setStatus('ready');
@@ -167,6 +172,21 @@ export class RealtimeVoice {
         if (ev.error?.message) this.on.error(ev.error.message);
         break;
     }
+  }
+
+  private countUsage(u: any) {
+    if (!u) return;
+    const i = u.input_token_details ?? {};
+    const o = u.output_token_details ?? {};
+    const ct = i.cached_tokens_details?.text_tokens ?? 0;
+    const ca = i.cached_tokens_details?.audio_tokens ?? 0;
+    const add = (k: string, n: number) => (this.usage[k] = (this.usage[k] ?? 0) + Math.max(0, Math.round(n || 0)));
+    add('text_in', (i.text_tokens ?? 0) - ct);
+    add('text_cached', ct);
+    add('audio_in', (i.audio_tokens ?? 0) - ca);
+    add('audio_cached', ca);
+    add('text_out', o.text_tokens ?? 0);
+    add('audio_out', o.audio_tokens ?? 0);
   }
 
   private async runTool(call: { call_id: string; name: string; arguments: string }) {

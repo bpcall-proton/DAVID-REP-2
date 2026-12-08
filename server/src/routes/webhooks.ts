@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import Stripe from 'stripe';
 import { find, withDefaults, type DB } from '../store/index.js';
 import { config } from '../config.js';
-import { activatePlan, applyPack } from '../services/billing.js';
+import { activatePlan, applyPack, applyTopup } from '../services/billing.js';
 import { handleIncomingCall } from '../services/phone.js';
 import { openaiFor } from '../services/openai.js';
 import { allUserSettings, getSettings } from '../services/settings.js';
@@ -35,8 +35,9 @@ export const webhookRoutes =
       }
       if (event.type === 'checkout.session.completed') {
         const s = event.data.object as Stripe.Checkout.Session;
-        const { userId, type, id } = s.metadata ?? {};
-        if (userId && id) {
+        const { userId, type, id, saleCentsPerMinute } = s.metadata ?? {};
+        if (userId && type === 'topup') await applyTopup(db, Number(userId), s.amount_total ?? 0, Number(saleCentsPerMinute), s.id);
+        else if (userId && id) {
           if (type === 'plan') await activatePlan(db, Number(userId), id, s.id);
           else await applyPack(db, Number(userId), id, s.id);
         }

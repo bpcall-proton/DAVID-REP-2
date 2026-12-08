@@ -71,7 +71,7 @@ export const DEFAULTS: Partial<Record<Table, () => Row>> = {
   plans: () => ({ period_days: 30, active: 1, description: '' }),
   users: () => ({ role: 'user', status: 'active', phone_number: null, firebase_uid: null, created_at: sqlTime(), last_login_at: null }),
   subscriptions: () => ({ plan_id: null, minutes_left: 0, credits_left: 0, renews_at: null, auto_renew: 1, status: 'none' }),
-  transactions: () => ({ amount_cents: 0, minutes: 0, credits: 0, provider_cost_cents: 0, external_id: null, created_at: sqlTime() }),
+  transactions: () => ({ amount_cents: 0, minutes: 0, credits: 0, provider_cost_cents: 0, measured: 0, external_id: null, created_at: sqlTime() }),
   settings: () => ({ data: '{}' }),
   appointments: () => ({
     contact_name: null,

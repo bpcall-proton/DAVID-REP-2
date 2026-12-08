@@ -3,7 +3,7 @@ import WebSocket from 'ws';
 import { kvDelete, kvGet, kvSet, sqlTime, withDefaults, type DB } from '../store/index.js';
 import { config } from '../config.js';
 import { buildInstructions, toolsFor } from './assistant.js';
-import { canUseVoice, consumeMinutes, getSubscription } from './billing.js';
+import { addUsage, canUseVoice, consumeMinutes, emptyUsage, getSubscription, usageFromResponse } from './billing.js';
 import { sendMail } from './mailer.js';
 import { openaiFor, openaiKeyFor, voiceFor } from './openai.js';
 import { activeUsers, allUserSettings, getSettings, type UserSettings } from './settings.js';
@@ -83,6 +83,7 @@ async function attachSideband(db: DB, userId: number, callId: string, rowId: num
   const client = sipClient(s);
   const started = Date.now();
   const transcript: string[] = [];
+  let usage = emptyUsage();
   const ws = new WebSocket(`wss://api.openai.com/v1/realtime?call_id=${encodeURIComponent(callId)}`, {
     headers: { Authorization: `Bearer ${apiKey}` },
   });
@@ -98,6 +99,7 @@ async function attachSideband(db: DB, userId: number, callId: string, rowId: num
     } catch {
       return;
     }
+    if (ev.type === 'response.done' && ev.response?.usage) usage = addUsage(usage, usageFromResponse(ev.response.usage));
     if (ev.type === 'conversation.item.input_audio_transcription.completed' && ev.transcript) transcript.push(`Chiamante: ${ev.transcript}`);
     if ((ev.type === 'response.output_audio_transcript.done' || ev.type === 'response.audio_transcript.done') && ev.transcript)
       transcript.push(`Assistente: ${ev.transcript}`);
@@ -128,7 +130,7 @@ async function attachSideband(db: DB, userId: number, callId: string, rowId: num
   ws.on('close', async () => {
     clearTimeout(limit);
     const seconds = Math.round((Date.now() - started) / 1000);
-    await consumeMinutes(db, userId, seconds, 'telefono');
+    await consumeMinutes(db, userId, seconds, 'telefono', usage);
     const text = transcript.join('\n');
     const summary = text ? await summarize(db, userId, text).catch(() => '') : '';
     await db.update('calls', rowId, { ended_at: sqlTime(), seconds, transcript: text, summary });

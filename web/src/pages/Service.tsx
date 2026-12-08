@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, dt, euro, num } from '../lib/api';
+import { api, cached, dt, euro, num, perMinute } from '../lib/api';
 import { useAuth } from '../lib/auth';
 
 interface Plan {
@@ -17,6 +17,7 @@ interface ServiceData {
   plan: Plan | null;
   plans: Plan[];
   packs: Array<{ id: string; kind: 'minutes' | 'credits'; name: string; price_cents: number; amount: number }>;
+  topup: { saleCentsPerMinute: number; minTopupCents: number; lowMinutes: number };
   transactions: Array<{ id: number; kind: string; description: string; amount_cents: number; minutes: number; credits: number; created_at: string }>;
   demoPayments: boolean;
 }
@@ -25,6 +26,7 @@ const KIND: Record<string, string> = {
   plan: 'Piano',
   topup_minutes: 'Ricarica minuti',
   topup_ai: 'Ricarica AI',
+  topup_credit: 'Ricarica credito',
   usage_minutes: 'Consumo voce',
   usage_ai: 'Consumo AI',
   admin: 'Accredito',
@@ -33,7 +35,8 @@ const KIND: Record<string, string> = {
 
 export default function Service() {
   const { refresh } = useAuth();
-  const [data, setData] = useState<ServiceData | null>(null);
+  const [data, setData] = useState<ServiceData | null>(() => cached<ServiceData>('/service'));
+  const [amount, setAmount] = useState(20);
   const [msg, setMsg] = useState('');
   const [params] = useSearchParams();
   const load = useCallback(() => api<ServiceData>('/service').then(setData), []);
@@ -44,10 +47,10 @@ export default function Service() {
     if (p === 'annullato') setMsg('Pagamento annullato.');
   }, [load, params]);
 
-  const buy = async (type: 'plan' | 'pack', id: string) => {
+  const buy = async (type: 'plan' | 'pack' | 'topup', id: string, amountCents?: number) => {
     setMsg('');
     try {
-      const r = await api<{ url?: string; demo?: boolean }>('/service/checkout', { body: { type, id } });
+      const r = await api<{ url?: string; demo?: boolean }>('/service/checkout', { body: { type, id, amountCents } });
       if (r.url) location.href = r.url;
       else {
         setMsg('Acquisto registrato (modalità demo, senza addebito).');
@@ -96,6 +99,35 @@ export default function Service() {
         </div>
       </div>
 
+      {s.minutes_left <= data.topup.lowMinutes && (
+        <div className="alert">
+          {s.minutes_left <= 0 ? 'I tuoi minuti sono finiti.' : `I tuoi crediti stanno per finire: hai ancora ${num(s.minutes_left, 1)} minuti.`} Ricarica qui sotto per continuare.
+        </div>
+      )}
+
+      <h2>Ricarica credito</h2>
+      <div className="card topup">
+        <p className="muted">
+          Scegli quanto caricare: ricevi i minuti di voce e telefono a {perMinute(data.topup.saleCentsPerMinute)}.
+        </p>
+        <div className="row wrap">
+          {[10, 20, 50, 100].map((v) => (
+            <button key={v} className={amount === v ? 'btn' : 'btn-ghost'} onClick={() => setAmount(v)}>
+              {v} €
+            </button>
+          ))}
+          <label className="row">
+            Altro importo
+            <input type="number" min={data.topup.minTopupCents / 100} step="1" value={amount} onChange={(e) => setAmount(Number(e.target.value))} />€
+          </label>
+        </div>
+        <div className="big">= {num((amount * 100) / data.topup.saleCentsPerMinute, 1)} minuti</div>
+        <button className="btn" disabled={amount * 100 < data.topup.minTopupCents} onClick={() => buy('topup', '', Math.round(amount * 100))}>
+          Ricarica {euro(Math.round(amount * 100))}
+        </button>
+        {amount * 100 < data.topup.minTopupCents && <div className="muted">Ricarica minima {euro(data.topup.minTopupCents)}.</div>}
+      </div>
+
       <h2>Rinnova o cambia piano</h2>
       <div className="cards">
         {data.plans.map((p) => (
@@ -116,7 +148,7 @@ export default function Service() {
         ))}
       </div>
 
-      <h2>Ricariche</h2>
+      <h2>Crediti AI</h2>
       <div className="cards">
         {data.packs.map((p) => (
           <div key={p.id} className="card">

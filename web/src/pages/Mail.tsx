@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { RELOAD_EVENT } from '../assistant/AssistantContext';
-import { api, dt } from '../lib/api';
+import { api, cached, dt } from '../lib/api';
 
 type Folder = 'inbox' | 'sent';
 interface Row {
@@ -34,7 +34,7 @@ const quote = (m: Full) => `\n\n\nIl ${dt(m.date)} ${m.from_name || m.from_addr}
 /** Posta della casella configurata: legge via IMAP, invia via SMTP. */
 export default function Mail() {
   const [folder, setFolder] = useState<Folder>('inbox');
-  const [rows, setRows] = useState<Row[]>([]);
+  const [rows, setRows] = useState<Row[]>(() => cached<{ emails: Row[] }>('/mail?folder=inbox&q=')?.emails ?? []);
   const [info, setInfo] = useState({ configured: true, lastSync: '' });
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<Full | null>(null);

@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { count, deleteUser, find, sqlTime, withDefaults, type DB } from '../store/index.js';
-import { adminCredit, economicsOf, getSubscription, userEconomics } from '../services/billing.js';
+import { adminCredit, economicsOf, getPricing, getSubscription, getUserPrice, savePricing, setUserPrice, userEconomics } from '../services/billing.js';
 import { getSettings, saveSettings } from '../services/settings.js';
 import { config } from '../config.js';
 
@@ -104,6 +104,7 @@ export const adminRoutes =
           customLlm: Boolean(s.engine.customLlmBaseUrl),
           engineMode: s.engine.mode,
         },
+        price: { own: await getUserPrice(db, id), general: (await getPricing(db)).saleCentsPerMinute },
         openaiKey: { admin: keyHint(s.integrations.adminOpenaiKey), own: Boolean(s.integrations.openaiApiKey), platform: Boolean(config.openaiKey) },
         transactions: await find(db, 'transactions', { where: { user_id: id }, order: [['id', 'desc']], limit: 200 }),
         calls: (await find(db, 'calls', { where: { user_id: id }, order: [['id', 'desc']], limit: 50 })).map(({ id, direction, caller, callee, started_at, seconds, summary }) => ({
@@ -146,6 +147,16 @@ export const adminRoutes =
       return { admin: keyHint(key) };
     });
 
+    /** Prezzo al minuto per un singolo cliente (null = prezzo generale). */
+    app.put('/users/:id/price', async (req, reply) => {
+      const id = Number((req.params as { id: string }).id);
+      if (!(await db.get('users', id))) return reply.code(404).send({ error: 'Utente non trovato' });
+      const { saleCentsPerMinute } = z.object({ saleCentsPerMinute: z.number().positive().max(1000).nullable() }).parse(req.body);
+      await setUserPrice(db, id, saleCentsPerMinute);
+      await audit(req, saleCentsPerMinute === null ? 'prezzo al minuto generale' : `prezzo al minuto ${saleCentsPerMinute} cent`, String(id));
+      return { own: saleCentsPerMinute };
+    });
+
     app.post('/users/:id/credit', async (req) => {
       const id = Number((req.params as { id: string }).id);
       const b = z.object({ minutes: z.number().default(0), credits: z.number().default(0), note: z.string().default('') }).parse(req.body);
@@ -160,6 +171,21 @@ export const adminRoutes =
       await db.update('users', id, { role });
       await audit(req, `ruolo ${role}`, String(id));
       return { ok: true };
+    });
+
+    app.get('/pricing', async () => getPricing(db));
+    app.put('/pricing', async (req) => {
+      const p = z
+        .object({
+          providerCentsPerMinute: z.number().min(0).max(1000),
+          saleCentsPerMinute: z.number().positive().max(1000),
+          lowMinutes: z.number().min(0).max(10000),
+          minTopupCents: z.number().int().min(50).max(100000),
+        })
+        .parse(req.body);
+      await savePricing(db, p);
+      await audit(req, `prezzi: costo ${p.providerCentsPerMinute} / vendita ${p.saleCentsPerMinute} cent al minuto`, 'pricing');
+      return p;
     });
 
     app.get('/plans', async () => find(db, 'plans', { order: [['price_cents', 'asc']] }));

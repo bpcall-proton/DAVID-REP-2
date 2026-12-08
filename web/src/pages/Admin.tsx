@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { NavLink, Route, Routes, useNavigate, useParams } from 'react-router-dom';
-import { api, dt, euro, num } from '../lib/api';
+import { api, cached, dt, euro, num, perMinute } from '../lib/api';
 
-type Econ = { revenue_cents: number; provider_cost_cents: number; minutes_used: number; credits_used: number; ai_topups_cents: number; minute_topups_cents: number };
+type Econ = {
+  revenue_cents: number;
+  provider_cost_cents: number;
+  minutes_used: number;
+  credits_used: number;
+  ai_topups_cents: number;
+  minute_topups_cents: number;
+  measured_minutes: number;
+  measured_cost_cents: number;
+};
+type Pricing = { providerCentsPerMinute: number; saleCentsPerMinute: number; lowMinutes: number; minTopupCents: number };
 
 export default function Admin() {
   return (
@@ -28,7 +38,7 @@ export default function Admin() {
 }
 
 function Stats() {
-  const [s, setS] = useState<any>(null);
+  const [s, setS] = useState<any>(() => cached('/admin/stats'));
   useEffect(() => void api('/admin/stats').then(setS), []);
   if (!s) return <p>Caricamento…</p>;
   const margin = s.revenueMonthCents - s.providerCostMonthCents;
@@ -69,7 +79,7 @@ const Kpi = ({ label, value, sub, warn }: { label: string; value: string; sub?: 
 
 function Users() {
   const [q, setQ] = useState('');
-  const [rows, setRows] = useState<any[]>([]);
+  const [rows, setRows] = useState<any[]>(() => cached<any[]>('/admin/users?q=') ?? []);
   const nav = useNavigate();
   const load = useCallback(() => api<any[]>(`/admin/users?q=${encodeURIComponent(q)}`).then(setRows), [q]);
   useEffect(() => {
@@ -126,9 +136,10 @@ function Users() {
 function UserCard() {
   const { id } = useParams();
   const nav = useNavigate();
-  const [d, setD] = useState<any>(null);
+  const [d, setD] = useState<any>(() => cached(`/admin/users/${id}`));
   const [credit, setCredit] = useState({ minutes: 0, credits: 0, note: '' });
   const [openaiKey, setOpenaiKey] = useState('');
+  const [price, setPrice] = useState('');
   const [msg, setMsg] = useState('');
   const load = useCallback(() => api(`/admin/users/${id}`).then(setD), [id]);
   useEffect(() => void load(), [load]);
@@ -178,7 +189,11 @@ function UserCard() {
         <Kpi label="Minuti rimasti" value={num(d.subscription.minutes_left, 1)} sub={`${num(e.minutes_used, 1)} usati`} />
         <Kpi label="Crediti AI" value={num(d.subscription.credits_left)} sub={`${num(e.credits_used)} usati`} />
         <Kpi label="Totale speso" value={euro(e.revenue_cents)} sub={`ricariche AI ${euro(e.ai_topups_cents)} · minuti ${euro(e.minute_topups_cents)}`} />
-        <Kpi label="Costo provider" value={euro(e.provider_cost_cents)} />
+        <Kpi
+          label="Costo provider"
+          value={euro(e.provider_cost_cents)}
+          sub={e.measured_minutes > 0 ? `reale ${perMinute(e.measured_cost_cents / e.measured_minutes)} su ${num(e.measured_minutes, 1)} min misurati` : 'stimato'}
+        />
         <Kpi label="Margine" value={euro(e.revenue_cents - e.provider_cost_cents)} warn={e.revenue_cents - e.provider_cost_cents < 0} />
       </div>
       <div className="card">
@@ -221,6 +236,42 @@ function UserCard() {
           {d.openaiKey.admin && (
             <button type="button" className="btn-ghost" onClick={() => act(() => api(`/admin/users/${id}/openai-key`, { method: 'PUT', body: { key: '' } }), 'Chiave OpenAI rimossa.')}>
               Rimuovi
+            </button>
+          )}
+        </div>
+      </form>
+      <form
+        className="card form-grid"
+        onSubmit={(ev) => {
+          ev.preventDefault();
+          void act(
+            () => api(`/admin/users/${id}/price`, { method: 'PUT', body: { saleCentsPerMinute: Number(price.replace(',', '.')) * 100 } }).then(() => setPrice('')),
+            'Prezzo al minuto salvato.',
+          );
+        }}
+      >
+        <h2>Prezzo al minuto dell'utente</h2>
+        <p className="muted">
+          {d.price.own !== null
+            ? `Prezzo personalizzato: ${perMinute(d.price.own)} (generale ${perMinute(d.price.general)}).`
+            : `Usa il prezzo generale: ${perMinute(d.price.general)}.`}{' '}
+          Vale per le prossime ricariche: minuti = importo ÷ prezzo al minuto.
+        </p>
+        <label>
+          Nuovo prezzo (€/min)
+          <input inputMode="decimal" placeholder="0,08" value={price} onChange={(e2) => setPrice(e2.target.value)} />
+        </label>
+        <div className="row">
+          <button className="btn" disabled={!(Number(price.replace(',', '.')) > 0)}>
+            Salva prezzo
+          </button>
+          {d.price.own !== null && (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => act(() => api(`/admin/users/${id}/price`, { method: 'PUT', body: { saleCentsPerMinute: null } }), 'Torna al prezzo generale.')}
+            >
+              Usa prezzo generale
             </button>
           )}
         </div>
@@ -288,9 +339,66 @@ function UserCard() {
   );
 }
 
-function Plans() {
-  const [rows, setRows] = useState<any[]>([]);
+function PricingForm({ onSaved }: { onSaved: (p: Pricing) => void }) {
+  const [p, setP] = useState<Pricing | null>(() => cached<Pricing>('/admin/pricing'));
   const [msg, setMsg] = useState('');
+  useEffect(() => {
+    void api<Pricing>('/admin/pricing').then((r) => {
+      setP(r);
+      onSaved(r);
+    });
+  }, [onSaved]);
+  if (!p) return null;
+  const eur = (k: 'providerCentsPerMinute' | 'saleCentsPerMinute' | 'minTopupCents') => (
+    <input type="number" step="0.001" min="0" value={p[k] / 100} onChange={(e) => setP({ ...p, [k]: Math.round(Number(e.target.value) * 100000) / 1000 })} />
+  );
+  const margin = p.saleCentsPerMinute - p.providerCentsPerMinute;
+  return (
+    <form
+      className="card form-grid"
+      onSubmit={async (ev) => {
+        ev.preventDefault();
+        try {
+          const saved = await api<Pricing>('/admin/pricing', { method: 'PUT', body: p });
+          onSaved(saved);
+          setMsg('Prezzi salvati.');
+        } catch (e) {
+          setMsg((e as Error).message);
+        }
+      }}
+    >
+      <h2>Prezzo al minuto e ricariche</h2>
+      <label>
+        Costo OpenAI stimato (€/min)
+        {eur('providerCentsPerMinute')}
+      </label>
+      <label>
+        Prezzo di vendita (€/min)
+        {eur('saleCentsPerMinute')}
+      </label>
+      <label>
+        Ricarica minima (€)
+        {eur('minTopupCents')}
+      </label>
+      <label>
+        Avviso sotto (minuti)
+        <input type="number" min="0" value={p.lowMinutes} onChange={(e) => setP({ ...p, lowMinutes: Number(e.target.value) })} />
+      </label>
+      <p className={margin < 0 ? 'alert' : 'muted'}>
+        Guadagno {perMinute(margin)} ({p.saleCentsPerMinute > 0 ? Math.round((margin / p.saleCentsPerMinute) * 100) : 0}% del prezzo). Con 10 € il cliente riceve{' '}
+        {num(1000 / Math.max(p.saleCentsPerMinute, 0.001), 1)} minuti. Il costo reale, misurato dai token OpenAI, lo vedi nella scheda di ogni utente.
+      </p>
+      {msg && <div className="alert alert-info">{msg}</div>}
+      <button className="btn">Salva prezzi</button>
+    </form>
+  );
+}
+
+function Plans() {
+  const [rows, setRows] = useState<any[]>(() => cached<any[]>('/admin/plans') ?? []);
+  const [msg, setMsg] = useState('');
+  const [cost, setCost] = useState(0);
+  const onPricing = useCallback((p: Pricing) => setCost(p.providerCentsPerMinute), []);
   const load = useCallback(() => api<any[]>('/admin/plans').then(setRows), []);
   useEffect(() => void load(), [load]);
   const save = async (p: any) => {
@@ -306,6 +414,8 @@ function Plans() {
   const upd = (i: number, k: string, v: unknown) => setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
   return (
     <>
+      <PricingForm onSaved={onPricing} />
+      <h2>Abbonamenti (minuti inclusi)</h2>
       {msg && <div className="alert alert-info">{msg}</div>}
       <table className="table">
         <thead>
@@ -318,6 +428,7 @@ function Plans() {
             <th>Giorni</th>
             <th>Descrizione</th>
             <th>Attivo</th>
+            <th>Guadagno stimato</th>
             <th />
           </tr>
         </thead>
@@ -338,6 +449,10 @@ function Plans() {
               </td>
               <td>
                 <input type="checkbox" checked={Boolean(p.active)} onChange={(e) => upd(i, 'active', e.target.checked)} />
+              </td>
+              <td className={p.price_cents - p.minutes * cost < 0 ? 'warn' : ''}>
+                {euro(p.price_cents - p.minutes * cost)}
+                <div className="muted">{p.minutes ? perMinute(p.price_cents / p.minutes) : '—'}</div>
               </td>
               <td>
                 <button className="btn" onClick={() => save(p)} disabled={!p.id}>
