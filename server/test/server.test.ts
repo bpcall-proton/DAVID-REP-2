@@ -1,4 +1,7 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 process.env.NODE_ENV = 'test';
 process.env.APP_SECRET = 'test-secret';
@@ -7,8 +10,11 @@ process.env.ADMIN_PASSWORD = 'admin-password ';
 process.env.DEMO_PAYMENTS = 'true';
 process.env.GOOGLE_CLIENT_ID = 'gid';
 process.env.GOOGLE_CLIENT_SECRET = 'gsecret';
+if (process.env.FIRESTORE_EMULATOR_HOST || process.env.TEST_FIRESTORE) process.env.FIRESTORE_PREFIX ||= `test_${Date.now()}_`;
 
-const { openDb, renameToSofia } = await import('../src/db.js');
+const { renameToSofia } = await import('../src/db.js');
+const { withDefaults, find, initStore } = await import('../src/store/index.js');
+const { sqliteStore } = await import('../src/store/sqlite.js');
 const { buildApp } = await import('../src/buildApp.js');
 const { activatePlan, applyPack, consumeMinutes, consumeCredits, getSubscription } = await import('../src/services/billing.js');
 const { saveSettings, getSettings, getPublicSettings, MASK } = await import('../src/services/settings.js');
@@ -17,7 +23,24 @@ const { toolsFor, buildInstructions } = await import('../src/services/assistant.
 const { sipNumber } = await import('../src/services/phone.js');
 const { isDuplicate, parseLearned, addMemory, ownerKnowledge } = await import('../src/services/memory.js');
 
-const db = openDb(':memory:');
+type Store = Awaited<ReturnType<typeof import('../src/store/index.js').createStore>>;
+type GoogleToken = { uid: string; email?: string; email_verified?: boolean; name?: string; admin?: boolean };
+
+/** Con FIRESTORE_EMULATOR_HOST (emulatore) o TEST_FIRESTORE=1 (progetto vero) i test girano su Firestore, altrimenti su SQLite. */
+const onFirestore = Boolean(process.env.FIRESTORE_EMULATOR_HOST || process.env.TEST_FIRESTORE);
+const tmpDb = path.join(os.tmpdir(), `david-test-${process.pid}-${Date.now()}.db`);
+async function openStore(): Promise<Store> {
+  if (onFirestore) return (await import('../src/store/firestore.js')).firestoreStore();
+  return sqliteStore(tmpDb);
+}
+const db: Store = await openStore();
+const sqlite = (db as { sqlite?: import('better-sqlite3').Database }).sqlite;
+const newUser = (email: string) => db.insert('users', withDefaults('users', { email, name: email.split('@')[0], password_hash: 'x' }));
+const googleTokens: Record<string, GoogleToken> = {};
+const verifyIdToken = async (t: string) => {
+  if (!googleTokens[t]) throw new Error('token non valido');
+  return googleTokens[t];
+};
 let app: Awaited<ReturnType<typeof buildApp>>;
 
 async function login(email: string, password: string) {
@@ -26,39 +49,48 @@ async function login(email: string, password: string) {
 }
 
 beforeAll(async () => {
-  app = await buildApp(db);
+  await initStore(db);
+  app = await buildApp(db, { verifyIdToken });
+});
+
+afterAll(async () => {
+  await app?.close();
+  await db.close?.();
+  if (!onFirestore) for (const f of [tmpDb, `${tmpDb}-wal`, `${tmpDb}-shm`]) rmSync(f, { force: true });
 });
 
 describe('fatturazione', () => {
-  it('attiva un piano una sola volta per lo stesso pagamento e scala i minuti', () => {
-    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('a@a.it', 'A', 'x')").run().lastInsertRowid);
-    expect(activatePlan(db, u, 'pro', 'cs_1')).toBe(true);
-    expect(activatePlan(db, u, 'pro', 'cs_1')).toBe(false);
-    expect(getSubscription(db, u).minutes_left).toBe(300);
-    applyPack(db, u, 'min30', 'cs_2');
-    expect(getSubscription(db, u).minutes_left).toBe(330);
+  it('attiva un piano una sola volta per lo stesso pagamento e scala i minuti', async () => {
+    const u = await newUser('a@a.it');
+    expect(await activatePlan(db, u, 'pro', 'cs_1')).toBe(true);
+    expect(await activatePlan(db, u, 'pro', 'cs_1')).toBe(false);
+    expect((await getSubscription(db, u)).minutes_left).toBe(300);
+    await applyPack(db, u, 'min30', 'cs_2');
+    expect(await applyPack(db, u, 'min30', 'cs_2')).toBe(false);
+    expect((await getSubscription(db, u)).minutes_left).toBe(330);
     // 90 secondi = 1,5 minuti: 330 - 1,5 = 328,5
-    expect(consumeMinutes(db, u, 90, 'telefono').minutes_left).toBe(328.5);
-    expect(consumeCredits(db, u, 10, 'test')).toBe(true);
-    expect(getSubscription(db, u).credits_left).toBe(2990);
-    expect(consumeCredits(db, u, 999999, 'troppo')).toBe(false);
+    expect((await consumeMinutes(db, u, 90, 'telefono')).minutes_left).toBe(328.5);
+    expect(await consumeCredits(db, u, 10, 'test')).toBe(true);
+    expect((await getSubscription(db, u)).credits_left).toBe(2990);
+    expect(await consumeCredits(db, u, 999999, 'troppo')).toBe(false);
+    expect(await find(db, 'transactions', { where: { user_id: u, external_id: 'cs_1' } })).toHaveLength(1);
   });
 });
 
 describe('impostazioni', () => {
-  it('cifra i segreti, li maschera in lettura e non li sovrascrive con la maschera', () => {
-    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('b@b.it', 'B', 'x')").run().lastInsertRowid);
-    saveSettings(db, u, { integrations: { smtpPass: 'segreto' }, engine: { mode: 'pro' } });
-    const raw = (db.prepare('SELECT data FROM settings WHERE user_id = ?').get(u) as { data: string }).data;
+  it('cifra i segreti, li maschera in lettura e non li sovrascrive con la maschera', async () => {
+    const u = await newUser('b@b.it');
+    await saveSettings(db, u, { integrations: { smtpPass: 'segreto' }, engine: { mode: 'pro' } });
+    const raw = ((await db.get('settings', u)) as { data: string }).data;
     expect(raw).not.toContain('segreto');
-    expect(getPublicSettings(db, u).integrations.smtpPass).toBe(MASK);
-    saveSettings(db, u, { integrations: { smtpPass: MASK } });
-    expect(getSettings(db, u).integrations.smtpPass).toBe('segreto');
-    expect(getSettings(db, u).engine.mode).toBe('pro');
+    expect((await getPublicSettings(db, u)).integrations.smtpPass).toBe(MASK);
+    await saveSettings(db, u, { integrations: { smtpPass: MASK } });
+    expect((await getSettings(db, u)).integrations.smtpPass).toBe('segreto');
+    expect((await getSettings(db, u)).engine.mode).toBe('pro');
   });
 
-  it('il compito delegato esiste solo in Modalità Pro', () => {
-    const s = getSettings(db, 1);
+  it('il compito delegato esiste solo in Modalità Pro', async () => {
+    const s = await getSettings(db, 1);
     expect(toolsFor('web', s).some((t) => t.name === 'delegate_task')).toBe(false);
     expect(toolsFor('web', { ...s, engine: { ...s.engine, mode: 'pro' } }).some((t) => t.name === 'delegate_task')).toBe(true);
     expect(toolsFor('telefono', s).some((t) => t.name === 'end_call')).toBe(true);
@@ -72,11 +104,11 @@ describe('agenda', () => {
     expect(zonedToUtc('2027-07-15', '09:00', 'Europe/Rome').toISOString()).toBe('2027-07-15T07:00:00.000Z');
   });
 
-  it('rifiuta appuntamenti sovrapposti e calcola gli orari liberi', () => {
-    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('c@c.it', 'C', 'x')").run().lastInsertRowid);
-    expect(createAppointment(db, u, { title: 'Rossi', starts_at: '2027-01-15T09:00:00+01:00', duration_minutes: 60 }).ok).toBe(true);
-    expect(createAppointment(db, u, { title: 'Bianchi', starts_at: '2027-01-15T09:30:00+01:00' }).ok).toBe(false);
-    const slots = freeSlots(db, u, '2027-01-15', 30, '09:00', '11:00', 'Europe/Rome', new Date('2027-01-01'));
+  it('rifiuta appuntamenti sovrapposti e calcola gli orari liberi', async () => {
+    const u = await newUser('c@c.it');
+    expect((await createAppointment(db, u, { title: 'Rossi', starts_at: '2027-01-15T09:00:00+01:00', duration_minutes: 60 })).ok).toBe(true);
+    expect((await createAppointment(db, u, { title: 'Bianchi', starts_at: '2027-01-15T09:30:00+01:00' })).ok).toBe(false);
+    const slots = await freeSlots(db, u, '2027-01-15', 30, '09:00', '11:00', 'Europe/Rome', new Date('2027-01-01'));
     // 09:00-11:00 = 4 slot da 30 min, 09:00 e 09:30 occupati → restano 10:00 e 10:30
     expect(slots).toEqual(['2027-01-15T09:00:00.000Z', '2027-01-15T09:30:00.000Z']);
   });
@@ -116,21 +148,24 @@ describe('API', () => {
 describe('agenda, Google Calendar, WhatsApp e posta', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('crea con ora di fine, rifiuta le sovrapposizioni salvo force', () => {
-    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('cal@a.it', 'C', 'x')").run().lastInsertRowid);
-    const a = createAppointment(db, u, { title: 'A', starts_at: '2030-01-10T09:00:00Z', ends_at: '2030-01-10T10:30:00Z' });
+  it('crea con ora di fine, rifiuta le sovrapposizioni salvo force', async () => {
+    const u = await newUser('cal@a.it');
+    const a = await createAppointment(db, u, { title: 'A', starts_at: '2030-01-10T09:00:00Z', ends_at: '2030-01-10T10:30:00Z' });
     expect(a.ok && a.appointment.ends_at).toBe('2030-01-10T10:30:00.000Z');
-    expect(createAppointment(db, u, { title: 'B', starts_at: '2030-01-10T10:00:00Z' }).ok).toBe(false);
-    expect(createAppointment(db, u, { title: 'B', starts_at: '2030-01-10T10:00:00Z', force: true }).ok).toBe(true);
+    expect((await createAppointment(db, u, { title: 'B', starts_at: '2030-01-10T10:00:00Z' })).ok).toBe(false);
+    expect((await createAppointment(db, u, { title: 'B', starts_at: '2030-01-10T10:00:00Z', force: true })).ok).toBe(true);
   });
 
   it('sincronizza in due direzioni con Google Calendar', async () => {
     const { syncCalendar } = await import('../src/services/google.js');
-    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('g@a.it', 'G', 'x')").run().lastInsertRowid);
-    saveSettings(db, u, { integrations: { googleRefreshToken: 'refresh' } });
+    const u = await newUser('g@a.it');
+    await saveSettings(db, u, { integrations: { googleRefreshToken: 'refresh' } });
     const now = new Date('2030-03-01T08:00:00Z');
-    createAppointment(db, u, { title: 'Locale', starts_at: '2030-03-02T09:00:00Z' });
-    db.prepare("INSERT INTO appointments (user_id, title, starts_at, ends_at, google_event_id) VALUES (?, 'Vecchio', '2030-03-03T09:00:00Z', '2030-03-03T10:00:00Z', 'gone')").run(u);
+    await createAppointment(db, u, { title: 'Locale', starts_at: '2030-03-02T09:00:00Z' });
+    await db.insert(
+      'appointments',
+      withDefaults('appointments', { user_id: u, title: 'Vecchio', starts_at: '2030-03-03T09:00:00Z', ends_at: '2030-03-03T10:00:00Z', google_event_id: 'gone' }),
+    );
     const calls: Array<{ url: string; method: string }> = [];
     vi.stubGlobal(
       'fetch',
@@ -150,7 +185,7 @@ describe('agenda, Google Calendar, WhatsApp e posta', () => {
     );
     const r = await syncCalendar(db, u, now);
     expect(r).toMatchObject({ imported: 2, removed: 1, exported: 1 });
-    const rows = db.prepare('SELECT title, starts_at, all_day, google_event_id FROM appointments WHERE user_id = ? ORDER BY starts_at').all(u) as any[];
+    const rows = await find<any>(db, 'appointments', { where: { user_id: u }, order: [['starts_at', 'asc']] });
     expect(rows.map((x) => x.title)).toEqual(['Locale', 'Dentista', 'Ferie']);
     expect(rows[0].google_event_id).toBe('new-from-david');
     expect(rows[1].starts_at).toBe('2030-03-05T13:00:00.000Z');
@@ -160,50 +195,53 @@ describe('agenda, Google Calendar, WhatsApp e posta', () => {
 
   it('raggruppa le chat WhatsApp per numero e le segna lette', async () => {
     const { listChats, chatMessages } = await import('../src/services/whatsapp.js');
-    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('w@a.it', 'W', 'x')").run().lastInsertRowid);
-    const ins = db.prepare("INSERT INTO messages (user_id, channel, direction, counterpart, subject, body, status) VALUES (?, 'whatsapp', ?, ?, ?, ?, ?)");
-    ins.run(u, 'in', '393331112222', 'Mario', 'Ciao', 'received');
-    ins.run(u, 'out', '393331112222', null, 'Buongiorno Mario', 'sent');
-    ins.run(u, 'in', '393334445555', null, 'Info?', 'received');
-    const chats = listChats(db, u);
+    const u = await newUser('w@a.it');
+    const ins = (direction: string, counterpart: string, subject: string | null, body: string, status: string) =>
+      db.insert('messages', withDefaults('messages', { user_id: u, channel: 'whatsapp', direction, counterpart, subject, body, status }));
+    await ins('in', '393331112222', 'Mario', 'Ciao', 'received');
+    await ins('out', '393331112222', null, 'Buongiorno Mario', 'sent');
+    await ins('in', '393334445555', null, 'Info?', 'received');
+    const chats = await listChats(db, u);
     expect(chats).toHaveLength(2);
     const mario = chats.find((c) => c.phone === '393331112222')!;
     expect(mario).toMatchObject({ name: 'Mario', unread: 1, total: 2, last_body: 'Buongiorno Mario' });
-    expect(chatMessages(db, u, '+39 333 111 2222')).toHaveLength(2);
-    expect(listChats(db, u).find((c) => c.phone === '393331112222')!.unread).toBe(0);
+    expect(await chatMessages(db, u, '+39 333 111 2222')).toHaveLength(2);
+    expect((await listChats(db, u)).find((c) => c.phone === '393331112222')!.unread).toBe(0);
   });
 
   it('elenca e cerca la posta sincronizzata', async () => {
     const { listEmails, imapConfig } = await import('../src/services/mailbox.js');
-    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('m@a.it', 'M', 'x')").run().lastInsertRowid);
-    const ins = db.prepare("INSERT INTO emails (user_id, folder, message_id, from_addr, subject, date, snippet) VALUES (?, 'inbox', ?, ?, ?, ?, ?)");
-    ins.run(u, '<1@x>', 'anna@studio.it', 'Preventivo', '2030-01-01T10:00:00Z', 'Allego il preventivo');
-    ins.run(u, '<2@x>', 'luca@x.it', 'Riunione', '2030-01-02T10:00:00Z', 'Ci vediamo');
-    expect((listEmails(db, u, 'inbox') as any[]).map((e) => e.subject)).toEqual(['Riunione', 'Preventivo']);
-    expect(listEmails(db, u, 'inbox', 'anna')).toHaveLength(1);
-    saveSettings(db, u, { integrations: { smtpHost: 'smtp.studio.it', smtpUser: 'me@studio.it', smtpPass: 'pw' } });
-    expect(imapConfig(getSettings(db, u))).toMatchObject({ host: 'imap.studio.it', port: 993, user: 'me@studio.it' });
+    const u = await newUser('m@a.it');
+    const ins = (message_id: string, from_addr: string, subject: string, date: string, snippet: string) =>
+      db.insert('emails', withDefaults('emails', { user_id: u, folder: 'inbox', message_id, from_addr, subject, date, snippet }));
+    await ins('<1@x>', 'anna@studio.it', 'Preventivo', '2030-01-01T10:00:00Z', 'Allego il preventivo');
+    await ins('<2@x>', 'luca@x.it', 'Riunione', '2030-01-02T10:00:00Z', 'Ci vediamo');
+    expect((await listEmails(db, u, 'inbox')).map((e) => e.subject)).toEqual(['Riunione', 'Preventivo']);
+    expect(await listEmails(db, u, 'inbox', 'anna')).toHaveLength(1);
+    await saveSettings(db, u, { integrations: { smtpHost: 'smtp.studio.it', smtpUser: 'me@studio.it', smtpPass: 'pw' } });
+    expect(imapConfig(await getSettings(db, u))).toMatchObject({ host: 'imap.studio.it', port: 993, user: 'me@studio.it' });
   });
 });
 
 describe('Sofia: nome e memoria', () => {
 
-  it('chi aveva ancora David passa a Sofia, nome e parola di attivazione', () => {
-    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('sofia@a.it', 'S', 'x')").run().lastInsertRowid);
-    db.prepare('INSERT INTO settings (user_id, data) VALUES (?, ?)').run(u, JSON.stringify({ profile: { assistantName: 'David', wakeWord: 'david' } }));
-    renameToSofia(db);
-    const s = getSettings(db, u);
+  // Migrazione dei vecchi database SQLite: su Firestore i dati nascono già con Sofia
+  it.skipIf(onFirestore)('chi aveva ancora David passa a Sofia, nome e parola di attivazione', async () => {
+    const u = await newUser('sofia@a.it');
+    await db.put('settings', u, { user_id: u, data: JSON.stringify({ profile: { assistantName: 'David', wakeWord: 'david' } }) });
+    renameToSofia(sqlite!);
+    const s = await getSettings(db, u);
     expect(s.profile.assistantName).toBe('Sofia');
     expect(s.profile.wakeWord).toBe('sofia');
     expect(buildInstructions('web', s)).toContain('sei una donna');
-    saveSettings(db, u, { profile: { wakeWord: 'david' } });
-    expect(getSettings(db, u).profile.wakeWord).toBe('david');
+    await saveSettings(db, u, { profile: { wakeWord: 'david' } });
+    expect((await getSettings(db, u)).profile.wakeWord).toBe('david');
     s.automations.learnHabits = false;
     expect(buildInstructions('web', s)).not.toContain('senza chiederlo');
   });
 
-  it('impara senza duplicati e usa la memoria solo nella conversazione personale', () => {
-    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('mem@a.it', 'M', 'x')").run().lastInsertRowid);
+  it('impara senza duplicati e usa la memoria solo nella conversazione personale', async () => {
+    const u = await newUser('mem@a.it');
     const learned = parseLearned(
       '{"memorie":[{"tipo":"preferenza","testo":"Il titolare preferisce gli appuntamenti al mattino"},{"tipo":"sconosciuto","testo":"x"}],"consigli":[{"testo":"Bloccare la pausa pranzo in agenda"}]}',
     );
@@ -212,11 +250,11 @@ describe('Sofia: nome e memoria', () => {
       { kind: 'consiglio', content: 'Bloccare la pausa pranzo in agenda' },
     ]);
     expect(parseLearned('non json')).toEqual([]);
-    for (const l of learned) expect(addMemory(db, u, l.content, l.kind, 'automatica')).toBe(true);
-    expect(addMemory(db, u, 'il titolare preferisce appuntamenti al mattino')).toBe(false);
+    for (const l of learned) expect(await addMemory(db, u, l.content, l.kind, 'automatica')).toBe(true);
+    expect(await addMemory(db, u, 'il titolare preferisce appuntamenti al mattino')).toBe(false);
     expect(isDuplicate('Il figlio si chiama Marco', ['Il titolare preferisce il caffè amaro'])).toBe(false);
     expect(isDuplicate('Il titolare preferisce il caffè amaro con latte di soia la mattina', ['Il titolare preferisce il caffè amaro'])).toBe(false);
-    const k = ownerKnowledge(db, u);
+    const k = await ownerKnowledge(db, u);
     expect(k).toContain('[preferenza] Il titolare preferisce gli appuntamenti al mattino');
     expect(k).toContain('Bloccare la pausa pranzo');
   });
@@ -227,28 +265,34 @@ describe('backup su Google Drive', () => {
 
   it('esporta e ripristina i dati personali senza segreti', async () => {
     const { exportUserData, importUserData } = await import('../src/services/drive.js');
-    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('drive1@a.it', 'D', 'x')").run().lastInsertRowid);
-    saveSettings(db, u, { engine: { customLlmApiKey: 'chiave-segreta' }, profile: { ownerName: 'Michele' } });
-    createAppointment(db, u, { title: 'Commercialista', starts_at: '2031-01-10T09:00:00Z' });
-    addMemory(db, u, 'Preferisce gli appuntamenti al mattino', 'preferenza');
-    const backup = exportUserData(db, u);
-    expect(JSON.stringify(backup)).not.toContain('chiave-segreta');
+    const u = await newUser('drive1@a.it');
+    await saveSettings(db, u, { engine: { customLlmApiKey: 'chiave-segreta' }, profile: { ownerName: 'Michele' } });
+    await createAppointment(db, u, { title: 'Commercialista', starts_at: '2031-01-10T09:00:00Z' });
+    await addMemory(db, u, 'Preferisce gli appuntamenti al mattino', 'preferenza');
+    await getSubscription(db, u);
+    const backup = await exportUserData(db, u);
+    const text = JSON.stringify(backup);
+    expect(text).not.toContain('chiave-segreta');
+    expect(text).not.toContain('minutes_left');
+    expect(text).not.toContain('password_hash');
     expect(backup.tables.appointments[0]).not.toHaveProperty('user_id');
 
-    db.prepare('DELETE FROM appointments WHERE user_id = ?').run(u);
-    db.prepare('DELETE FROM memories WHERE user_id = ?').run(u);
-    saveSettings(db, u, { profile: { ownerName: '' } });
-    const r = importUserData(db, u, JSON.parse(JSON.stringify(backup)));
+    await db.removeWhere('appointments', { user_id: u });
+    await db.removeWhere('memories', { user_id: u });
+    await saveSettings(db, u, { profile: { ownerName: '' } });
+    const r = await importUserData(db, u, JSON.parse(JSON.stringify(backup)));
     expect(r).toMatchObject({ appointments: 1, memories: 1 });
-    expect(getSettings(db, u).profile.ownerName).toBe('Michele');
-    expect(getSettings(db, u).engine.customLlmApiKey).toBe('chiave-segreta');
-    expect(() => importUserData(db, u, { foo: 1 } as never)).toThrow();
+    expect((await find(db, 'appointments', { where: { user_id: u } }))[0]).toMatchObject({ title: 'Commercialista', user_id: u });
+    expect((await getSettings(db, u)).profile.ownerName).toBe('Michele');
+    expect((await getSettings(db, u)).engine.customLlmApiKey).toBe('chiave-segreta');
+    await expect(importUserData(db, u, { foo: 1 } as never)).rejects.toThrow();
+    expect(await find(db, 'appointments', { where: { user_id: u } })).toHaveLength(1);
   });
 
   it('carica il backup nella cartella David e tiene solo gli ultimi 14', async () => {
     const { backupNow, KEEP_BACKUPS } = await import('../src/services/drive.js');
-    const u = Number(db.prepare("INSERT INTO users (email, name, password_hash) VALUES ('drive2@a.it', 'D', 'x')").run().lastInsertRowid);
-    saveSettings(db, u, { integrations: { driveRefreshToken: 'refresh' } });
+    const u = await newUser('drive2@a.it');
+    await saveSettings(db, u, { integrations: { driveRefreshToken: 'refresh' } });
     const calls: Array<{ url: string; method: string; body?: string }> = [];
     vi.stubGlobal(
       'fetch',
@@ -268,6 +312,85 @@ describe('backup su Google Drive', () => {
     const upload = calls.find((c) => c.url.includes('/upload/'))!;
     expect(upload.body).toContain('"parents":["folder1"]');
     expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.url.split('/').pop())).toEqual(['b14', 'b15']);
-    expect(getSettings(db, u).integrations).toMatchObject({ driveFolderId: 'folder1', driveLastBackup: '2031-01-01T00:00:00.000Z' });
+    expect((await getSettings(db, u)).integrations).toMatchObject({ driveFolderId: 'folder1', driveLastBackup: '2031-01-01T00:00:00.000Z' });
+  });
+});
+
+describe('accesso con Google (Firebase) e dati persistenti', () => {
+  const me = async (token: string) => (await app.inject({ url: '/api/me', headers: { authorization: `Bearer ${token}` } })).json();
+  const google = (idToken: string) => app.inject({ method: 'POST', url: '/api/auth/google', payload: { idToken } });
+
+  it('la prima volta crea l’account con la prova, poi riusa sempre lo stesso', async () => {
+    googleTokens['tok-nuovo-000000000001'] = { uid: 'g-uid-1', email: 'Nuovo@Gmail.com', email_verified: true, name: 'Nuovo Cliente', admin: true };
+    const first = await google('tok-nuovo-000000000001');
+    expect(first.statusCode).toBe(200);
+    expect(first.json().created).toBe(true);
+    const m = await me(first.json().token);
+    expect(m.user).toMatchObject({ email: 'nuovo@gmail.com', name: 'Nuovo Cliente', role: 'user' });
+    expect(m.subscription).toMatchObject({ status: 'trial', minutes_left: 10, credits_left: 100 });
+    const again = await google('tok-nuovo-000000000001');
+    expect(again.json().created).toBe(false);
+    expect((await me(again.json().token)).user.id).toBe(m.user.id);
+    expect(await find(db, 'transactions', { where: { user_id: m.user.id, kind: 'trial' } })).toHaveLength(1);
+    const pw = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'nuovo@gmail.com', password: 'qualsiasi' } });
+    expect(pw.statusCode).toBe(401);
+    expect(pw.json().error).toContain('Google');
+  });
+
+  it('collega Google a un account già registrato con la stessa email', async () => {
+    const reg = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: 'misto@test.it', name: 'Misto', password: 'password123' } });
+    const id = (await me(reg.json().token)).user.id;
+    googleTokens['tok-misto-000000000002'] = { uid: 'g-uid-2', email: 'misto@test.it', email_verified: true };
+    const g = await google('tok-misto-000000000002');
+    expect(g.json().created).toBe(false);
+    expect((await me(g.json().token)).user.id).toBe(id);
+    expect((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'misto@test.it', password: 'password123' } })).statusCode).toBe(200);
+  });
+
+  it('rifiuta token non validi, email non verificate e account bloccati', async () => {
+    expect((await google('tok-inesistente-0000000')).statusCode).toBe(401);
+    googleTokens['tok-noverify-00000000003'] = { uid: 'g-uid-3', email: 'x@test.it', email_verified: false };
+    expect((await google('tok-noverify-00000000003')).statusCode).toBe(401);
+    googleTokens['tok-blocked-000000000004'] = { uid: 'g-uid-4', email: 'blocked@test.it', email_verified: true };
+    const id = (await me((await google('tok-blocked-000000000004')).json().token)).user.id;
+    await db.update('users', id, { status: 'blocked' });
+    expect((await google('tok-blocked-000000000004')).statusCode).toBe(403);
+  });
+
+  it('legge la configurazione web copiata dalla console Firebase in ogni formato', async () => {
+    const { config } = await import('../src/config.js');
+    const { webConfig } = await import('../src/services/firebase.js');
+    const before = config.firebase.webConfig;
+    const want = { apiKey: 'AIza-test', authDomain: 'p.firebaseapp.com', projectId: 'p', appId: '1:2:web:3' };
+    for (const raw of [
+      JSON.stringify(want),
+      'const firebaseConfig = {\n  apiKey: "AIza-test",\n  authDomain: "p.firebaseapp.com",\n  projectId: "p",\n  appId: "1:2:web:3",\n};',
+      'apiKey: "AIza-test", authDomain: "p.firebaseapp.com", projectId: "p", appId: "1:2:web:3"',
+    ]) {
+      config.firebase.webConfig = raw;
+      expect(webConfig()).toEqual(want);
+    }
+    config.firebase.webConfig = 'non valida';
+    expect(webConfig()).toBeNull();
+    config.firebase.webConfig = before;
+  });
+
+  it('la configurazione pubblica non espone chiavi del server', async () => {
+    const r = await app.inject({ url: '/api/auth/config' });
+    expect(r.statusCode).toBe(200);
+    expect(JSON.stringify(r.json())).not.toContain('private_key');
+  });
+
+  it('gli account restano dopo il riavvio del server', async () => {
+    await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: 'resta@test.it', name: 'Resta', password: 'password123' } });
+    const db2 = await openStore();
+    await initStore(db2);
+    const app2 = await buildApp(db2, { verifyIdToken });
+    const r = await app2.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'resta@test.it', password: 'password123' } });
+    expect(r.statusCode).toBe(200);
+    const admins = await find(db2, 'users', { where: { email: 'admin@test.it' } });
+    expect(admins).toHaveLength(1);
+    await app2.close();
+    if (!onFirestore) await db2.close?.();
   });
 });

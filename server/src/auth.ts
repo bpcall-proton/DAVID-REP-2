@@ -1,7 +1,7 @@
 import { SignJWT, jwtVerify } from 'jose';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { config } from './config.js';
-import type { DB } from './db.js';
+import type { DB } from './store/index.js';
 
 export interface AuthUser {
   id: number;
@@ -29,8 +29,9 @@ export function makeAuth(db: DB) {
     const token = h.startsWith('Bearer ') ? h.slice(7) : '';
     try {
       const { payload } = await jwtVerify(token, secret());
-      const user = db.prepare('SELECT id, email, name, role, status FROM users WHERE id = ?').get(Number(payload.sub)) as AuthUser | undefined;
-      if (!user) return reply.code(401).send({ error: 'Sessione non valida' });
+      const row = await db.get('users', Number(payload.sub));
+      if (!row) return reply.code(401).send({ error: 'Sessione non valida' });
+      const user: AuthUser = { id: row.id, email: row.email, name: row.name, role: row.role, status: row.status };
       if (user.status !== 'active') return reply.code(403).send({ error: 'Account bloccato: contatta l’assistenza' });
       req.user = user;
     } catch {

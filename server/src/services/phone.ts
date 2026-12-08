@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
-import type { DB } from '../db.js';
+import { kvDelete, kvGet, kvSet, sqlTime, withDefaults, type DB } from '../store/index.js';
 import { config } from '../config.js';
 import { buildInstructions, toolsFor } from './assistant.js';
 import { canUseVoice, consumeMinutes, getSubscription } from './billing.js';
 import { sendMail } from './mailer.js';
 import { openaiFor, voiceFor } from './openai.js';
-import { allUserSettings, getSettings } from './settings.js';
+import { activeUsers, allUserSettings, getSettings } from './settings.js';
 import { runTool } from './tools.js';
 import { normalizePhone } from './whatsapp.js';
 import { summarize } from './textAgent.js';
@@ -16,22 +16,22 @@ interface SipHeader {
   value: string;
 }
 
-const pendingOutbound = new Map<string, { userId: number; phone: string; goal: string; at: number }>();
+/** Chiamate in uscita in attesa che Twilio colleghi il SIP: condivise tra le istanze del server. */
+type PendingOutbound = { userId: number; phone: string; goal: string };
+const OUTBOUND_TTL = 600000;
 
 const header = (h: SipHeader[], name: string) => h.find((x) => x.name.toLowerCase() === name.toLowerCase())?.value ?? '';
 export const sipNumber = (v: string) => normalizePhone((/sip:([^@;>]+)/.exec(v)?.[1] ?? v).replace(/^tel:/, ''));
 
-export function findUserByNumber(db: DB, dialed: string) {
+export async function findUserByNumber(db: DB, dialed: string) {
   const n = normalizePhone(dialed);
   if (!n) return undefined;
-  const byUser = db.prepare("SELECT id FROM users WHERE status = 'active' AND phone_number IS NOT NULL").all() as Array<{ id: number }>;
-  for (const { userId, settings } of allUserSettings(db)) {
+  for (const { userId, settings } of await allUserSettings(db)) {
     const own = normalizePhone(settings.integrations.sipNumber || settings.integrations.twilioFromNumber);
     if (own && (own.endsWith(n) || n.endsWith(own))) return userId;
   }
-  for (const u of byUser) {
-    const row = db.prepare('SELECT phone_number FROM users WHERE id = ?').get(u.id) as { phone_number: string };
-    const own = normalizePhone(row.phone_number);
+  for (const u of await activeUsers(db)) {
+    const own = normalizePhone(u.phone_number ?? '');
     if (own && (own.endsWith(n) || n.endsWith(own))) return u.id;
   }
   return undefined;
@@ -41,17 +41,17 @@ export function findUserByNumber(db: DB, dialed: string) {
 export async function handleIncomingCall(db: DB, data: { call_id: string; sip_headers: SipHeader[] }) {
   const headers = data.sip_headers ?? [];
   const outToken = header(headers, 'X-David-Out');
-  const outbound = outToken ? pendingOutbound.get(outToken) : undefined;
-  if (outbound) pendingOutbound.delete(outToken);
+  const outbound = outToken ? await kvGet<PendingOutbound>(db, `outbound:${outToken}`) : undefined;
+  if (outbound) await kvDelete(db, `outbound:${outToken}`);
   const from = sipNumber(header(headers, 'From'));
   const to = sipNumber(header(headers, 'To'));
-  const userId = outbound?.userId ?? findUserByNumber(db, to);
-  const client = openaiFor(userId ? getSettings(db, userId) : undefined);
-  if (!userId || !canUseVoice(db, userId)) {
+  const userId = outbound?.userId ?? (await findUserByNumber(db, to));
+  const client = openaiFor(userId ? await getSettings(db, userId) : undefined);
+  if (!userId || !(await canUseVoice(db, userId))) {
     await client.realtime.calls.reject(data.call_id, { status_code: 486 });
     return { accepted: false };
   }
-  const s = getSettings(db, userId);
+  const s = await getSettings(db, userId);
   const extra = outbound
     ? `Questa è una chiamata IN USCITA che fai tu verso ${outbound.phone} per conto del titolare. Obiettivo: ${outbound.goal}. Presentati come assistente virtuale e vai dritto all’obiettivo.`
     : `Il chiamante ha il numero ${from || 'sconosciuto'}.`;
@@ -65,15 +65,16 @@ export async function handleIncomingCall(db: DB, data: { call_id: string; sip_he
     },
     tools: toolsFor('telefono', s) as any,
   });
-  const callRow = db
-    .prepare('INSERT INTO calls (user_id, call_id, direction, caller, callee) VALUES (?, ?, ?, ?, ?)')
-    .run(userId, data.call_id, outbound ? 'out' : 'in', outbound ? to : from, outbound ? outbound.phone : to);
-  attachSideband(db, userId, data.call_id, Number(callRow.lastInsertRowid));
+  const rowId = await db.insert(
+    'calls',
+    withDefaults('calls', { user_id: userId, call_id: data.call_id, direction: outbound ? 'out' : 'in', caller: outbound ? to : from, callee: outbound ? outbound.phone : to }),
+  );
+  await attachSideband(db, userId, data.call_id, rowId);
   return { accepted: true, userId };
 }
 
-function attachSideband(db: DB, userId: number, callId: string, rowId: number) {
-  const s = getSettings(db, userId);
+async function attachSideband(db: DB, userId: number, callId: string, rowId: number) {
+  const s = await getSettings(db, userId);
   const apiKey = s.integrations.openaiApiKey || config.openaiKey;
   const client = openaiFor(s);
   const started = Date.now();
@@ -82,7 +83,7 @@ function attachSideband(db: DB, userId: number, callId: string, rowId: number) {
     headers: { Authorization: `Bearer ${apiKey}` },
   });
   const send = (o: unknown) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(o));
-  const minutesLeft = getSubscription(db, userId).minutes_left;
+  const minutesLeft = (await getSubscription(db, userId)).minutes_left;
   const limit = setTimeout(() => client.realtime.calls.hangup(callId).catch(() => undefined), Math.max(30, minutesLeft * 60) * 1000);
 
   ws.on('open', () => send({ type: 'response.create' }));
@@ -123,18 +124,23 @@ function attachSideband(db: DB, userId: number, callId: string, rowId: number) {
   ws.on('close', async () => {
     clearTimeout(limit);
     const seconds = Math.round((Date.now() - started) / 1000);
-    consumeMinutes(db, userId, seconds, 'telefono');
+    await consumeMinutes(db, userId, seconds, 'telefono');
     const text = transcript.join('\n');
     const summary = text ? await summarize(db, userId, text).catch(() => '') : '';
-    db.prepare("UPDATE calls SET ended_at = datetime('now'), seconds = ?, transcript = ?, summary = ? WHERE id = ?").run(seconds, text, summary, rowId);
-    const call = db.prepare('SELECT * FROM calls WHERE id = ?').get(rowId) as { caller: string; direction: string };
-    db.prepare("INSERT INTO messages (user_id, channel, direction, counterpart, subject, body) VALUES (?, 'telefono', ?, ?, 'Telefonata', ?)").run(
-      userId,
-      call.direction,
-      call.caller || 'sconosciuto',
-      summary || text || 'Chiamata senza conversazione',
+    await db.update('calls', rowId, { ended_at: sqlTime(), seconds, transcript: text, summary });
+    const call = (await db.get('calls', rowId)) as { caller: string; direction: string };
+    await db.insert(
+      'messages',
+      withDefaults('messages', {
+        user_id: userId,
+        channel: 'telefono',
+        direction: call.direction,
+        counterpart: call.caller || 'sconosciuto',
+        subject: 'Telefonata',
+        body: summary || text || 'Chiamata senza conversazione',
+      }),
     );
-    const owner = db.prepare('SELECT email FROM users WHERE id = ?').get(userId) as { email: string };
+    const owner = (await db.get('users', userId)) as { email: string };
     if (s.automations.callSummaryEmail && summary) {
       await sendMail(s, owner.email, `Telefonata ${call.direction === 'in' ? 'da' : 'a'} ${call.caller || 'numero sconosciuto'}`, `${summary}\n\n---\n${text}`).catch(
         () => undefined,
@@ -146,15 +152,14 @@ function attachSideband(db: DB, userId: number, callId: string, rowId: number) {
 
 /** Telefonata in uscita: Twilio chiama il contatto e collega l'audio al SIP di OpenAI. */
 export async function startOutboundCall(db: DB, userId: number, phone: string, goal: string) {
-  const s = getSettings(db, userId);
+  const s = await getSettings(db, userId);
   const { twilioAccountSid: sid, twilioAuthToken: token, twilioFromNumber: from } = s.integrations;
   const project = process.env.OPENAI_PROJECT_ID;
   if (!sid || !token || !from) throw new Error('Chiamate in uscita non configurate: Impostazioni → Centralino (Twilio).');
   if (!project) throw new Error('OPENAI_PROJECT_ID mancante sul server.');
-  if (!canUseVoice(db, userId)) throw new Error('Minuti esauriti: rinnova dalla Pagina Servizio.');
+  if (!(await canUseVoice(db, userId))) throw new Error('Minuti esauriti: rinnova dalla Pagina Servizio.');
   const tokenId = randomUUID();
-  pendingOutbound.set(tokenId, { userId, phone, goal, at: Date.now() });
-  for (const [k, v] of pendingOutbound) if (Date.now() - v.at > 600000) pendingOutbound.delete(k);
+  await kvSet(db, `outbound:${tokenId}`, { userId, phone, goal } satisfies PendingOutbound, OUTBOUND_TTL);
   const twiml = `<Response><Dial><Sip>sip:${project}@sip.api.openai.com;transport=tls?X-David-Out=${tokenId}</Sip></Dial></Response>`;
   const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, {
     method: 'POST',

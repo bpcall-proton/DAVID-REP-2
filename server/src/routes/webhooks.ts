@@ -1,12 +1,12 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import Stripe from 'stripe';
-import type { DB } from '../db.js';
+import { find, withDefaults, type DB } from '../store/index.js';
 import { config } from '../config.js';
 import { activatePlan, applyPack } from '../services/billing.js';
 import { handleIncomingCall } from '../services/phone.js';
 import { openaiFor } from '../services/openai.js';
-import { allUserSettings } from '../services/settings.js';
+import { allUserSettings, getSettings } from '../services/settings.js';
 import { handleCallback } from '../services/google.js';
 import { runTextAgent } from '../services/textAgent.js';
 import { sendWhatsapp } from '../services/whatsapp.js';
@@ -37,8 +37,8 @@ export const webhookRoutes =
         const s = event.data.object as Stripe.Checkout.Session;
         const { userId, type, id } = s.metadata ?? {};
         if (userId && id) {
-          if (type === 'plan') activatePlan(db, Number(userId), id, s.id);
-          else applyPack(db, Number(userId), id, s.id);
+          if (type === 'plan') await activatePlan(db, Number(userId), id, s.id);
+          else await applyPack(db, Number(userId), id, s.id);
         }
       }
       return { received: true };
@@ -53,7 +53,7 @@ export const webhookRoutes =
         return reply.code(400).send({ error: 'Firma webhook non valida' });
       }
       if (event.type === 'realtime.call.incoming') {
-        handleIncomingCall(db, event.data).catch((e) => app.log.error(e, 'chiamata in arrivo'));
+        await handleIncomingCall(db, event.data).catch((e) => app.log.error(e, 'chiamata in arrivo'));
       }
       return { ok: true };
     });
@@ -90,22 +90,21 @@ export const webhookRoutes =
         if (sig.length !== expected.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return reply.code(401).send('bad signature');
       }
       const body = req.body as any;
+      const owners = await allUserSettings(db);
       for (const entry of body?.entry ?? []) {
         for (const change of entry.changes ?? []) {
           const v = change.value ?? {};
           const phoneId = v.metadata?.phone_number_id;
-          const owner = allUserSettings(db).find((u) => u.settings.integrations.whatsappPhoneNumberId === phoneId);
+          const owner = owners.find((u) => u.settings.integrations.whatsappPhoneNumberId === phoneId);
           if (!owner) continue;
           for (const m of v.messages ?? []) {
             const text = m.text?.body ?? `[${m.type}]`;
             const name = (v.contacts ?? []).find((c: any) => c.wa_id === m.from)?.profile?.name ?? null;
-            db.prepare("INSERT INTO messages (user_id, channel, direction, counterpart, subject, body, status) VALUES (?, 'whatsapp', 'in', ?, ?, ?, 'received')").run(
-              owner.userId,
-              m.from,
-              name,
-              text,
+            await db.insert(
+              'messages',
+              withDefaults('messages', { user_id: owner.userId, channel: 'whatsapp', direction: 'in', counterpart: m.from, subject: name, body: text, status: 'received' }),
             );
-            if (owner.settings.automations.whatsappAutoReply && m.text?.body) void autoReply(owner.userId, m.from);
+            if (owner.settings.automations.whatsappAutoReply && m.text?.body) await autoReply(owner.userId, m.from);
           }
         }
       }
@@ -115,17 +114,18 @@ export const webhookRoutes =
     async function autoReply(userId: number, from: string) {
       try {
         const history = (
-          db
-            .prepare("SELECT direction, body FROM messages WHERE user_id = ? AND channel = 'whatsapp' AND counterpart = ? ORDER BY id DESC LIMIT 12")
-            .all(userId, from) as Array<{ direction: string; body: string }>
+          await find<{ direction: string; body: string }>(db, 'messages', {
+            where: { user_id: userId, channel: 'whatsapp', counterpart: from },
+            order: [['id', 'desc']],
+            limit: 12,
+          })
         )
           .reverse()
           .map((m) => ({ role: m.direction === 'in' ? ('user' as const) : ('assistant' as const), content: m.body }));
         const reply = await runTextAgent(db, userId, 'whatsapp', history, `Stai scrivendo al numero ${from}.`);
         if (!reply) return;
-        const { settings } = allUserSettings(db).find((u) => u.userId === userId)!;
-        await sendWhatsapp(settings, from, reply);
-        db.prepare("INSERT INTO messages (user_id, channel, direction, counterpart, body) VALUES (?, 'whatsapp', 'out', ?, ?)").run(userId, from, reply);
+        await sendWhatsapp(await getSettings(db, userId), from, reply);
+        await db.insert('messages', withDefaults('messages', { user_id: userId, channel: 'whatsapp', direction: 'out', counterpart: from, body: reply }));
       } catch (e) {
         app.log.error(e, 'risposta WhatsApp');
       }

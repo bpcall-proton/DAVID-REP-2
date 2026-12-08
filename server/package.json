@@ -8,7 +8,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "lint": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:firestore": "firebase emulators:exec --only firestore --project demo-david \"vitest run\""
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
@@ -17,6 +18,7 @@
     "bcryptjs": "^3.0.3",
     "better-sqlite3": "^13.2.0",
     "fastify": "^5.12.8",
+    "firebase-admin": "^13.10.0",
     "imapflow": "^2.12.2",
     "jose": "^6.3.0",
     "mailparser": "^3.15.2",

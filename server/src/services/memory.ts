@@ -1,4 +1,4 @@
-import type { DB } from '../db.js';
+import { find, sqlTime, withDefaults, type DB } from '../store/index.js';
 import { config } from '../config.js';
 import { CREDIT_COST, consumeCredits } from './billing.js';
 import { openaiFor } from './openai.js';
@@ -54,20 +54,22 @@ export function parseLearned(raw: string): Learned[] {
     .slice(0, 8);
 }
 
-export function addMemory(db: DB, userId: number, content: string, kind: MemoryKind = 'nota', source = 'conversazione'): boolean {
-  const known = (db.prepare('SELECT content FROM memories WHERE user_id = ? ORDER BY id DESC LIMIT 300').all(userId) as Array<{ content: string }>).map((m) => m.content);
+const recent = (db: DB, userId: number, limit: number) => find<MemoryRow>(db, 'memories', { where: { user_id: userId }, order: [['id', 'desc']], limit });
+
+export async function addMemory(db: DB, userId: number, content: string, kind: MemoryKind = 'nota', source = 'conversazione'): Promise<boolean> {
+  const known = (await recent(db, userId, 300)).map((m) => m.content);
   if (isDuplicate(content, known)) return false;
-  db.prepare('INSERT INTO memories (user_id, content, kind, source) VALUES (?, ?, ?, ?)').run(userId, content, kind, source);
+  await db.insert('memories', withDefaults('memories', { user_id: userId, content, kind, source }));
   return true;
 }
 
 /** Ciò che Sofia sa del titolare, da mettere nelle istruzioni della conversazione personale (non nelle telefonate). */
-export function ownerKnowledge(db: DB, userId: number): string {
-  const s = getSettings(db, userId);
-  const rows = db.prepare("SELECT id, kind, content, created_at FROM memories WHERE user_id = ? AND kind != 'consiglio' ORDER BY id DESC LIMIT 60").all(userId) as MemoryRow[];
-  const tips = s.automations.proactiveTips
-    ? (db.prepare("SELECT id, kind, content, created_at FROM memories WHERE user_id = ? AND kind = 'consiglio' AND created_at >= datetime('now', '-7 days') ORDER BY id DESC LIMIT 3").all(userId) as MemoryRow[])
-    : [];
+export async function ownerKnowledge(db: DB, userId: number): Promise<string> {
+  const s = await getSettings(db, userId);
+  const all = await find<MemoryRow>(db, 'memories', { where: { user_id: userId }, order: [['id', 'desc']] });
+  const rows = all.filter((m) => m.kind !== 'consiglio').slice(0, 60);
+  const weekAgo = sqlTime(new Date(Date.now() - 7 * 86400000));
+  const tips = s.automations.proactiveTips ? all.filter((m) => m.kind === 'consiglio' && m.created_at >= weekAgo).slice(0, 3) : [];
   const out: string[] = [];
   if (rows.length) out.push('Cosa sai del titolare (preferenze, abitudini, contatti): usalo sempre senza ripeterlo ogni volta.', ...rows.map((m) => `- [${m.kind}] ${m.content}`));
   if (tips.length) out.push('Consigli che hai preparato per il titolare: proponine uno quando è il momento giusto, in una frase.', ...tips.map((m) => `- ${m.content}`));
@@ -79,10 +81,10 @@ export function ownerKnowledge(db: DB, userId: number): string {
  * e prepara consigli. Non viene mai usato sulle telefonate con i clienti.
  */
 export async function learnFromConversation(db: DB, userId: number, transcript: string): Promise<Learned[]> {
-  const s = getSettings(db, userId);
+  const s = await getSettings(db, userId);
   if (!s.automations.learnHabits || transcript.trim().length < 40) return [];
-  if (!consumeCredits(db, userId, CREDIT_COST.summary, `Apprendimento ${s.profile.assistantName}`)) return [];
-  const known = (db.prepare('SELECT content FROM memories WHERE user_id = ? ORDER BY id DESC LIMIT 80').all(userId) as Array<{ content: string }>).map((m) => m.content);
+  if (!(await consumeCredits(db, userId, CREDIT_COST.summary, `Apprendimento ${s.profile.assistantName}`))) return [];
+  const known = (await recent(db, userId, 80)).map((m) => m.content);
   const r = await openaiFor(s).chat.completions.create({
     model: config.searchModel,
     response_format: { type: 'json_object' },
@@ -104,5 +106,7 @@ export async function learnFromConversation(db: DB, userId: number, transcript: 
     ],
   });
   const learned = parseLearned(r.choices[0].message.content ?? '');
-  return learned.filter((l) => addMemory(db, userId, l.content, l.kind, 'automatica'));
+  const saved: Learned[] = [];
+  for (const l of learned) if (await addMemory(db, userId, l.content, l.kind, 'automatica')) saved.push(l);
+  return saved;
 }

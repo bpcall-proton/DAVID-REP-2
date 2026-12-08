@@ -1,4 +1,4 @@
-import type { DB } from '../db.js';
+import { find, withDefaults, type DB } from '../store/index.js';
 
 export interface Appointment {
   id: number;
@@ -70,15 +70,20 @@ export function parseInstant(value: string) {
 }
 
 export function listAppointments(db: DB, userId: number, from: Date, to: Date) {
-  return db
-    .prepare('SELECT * FROM appointments WHERE user_id = ? AND ends_at > ? AND starts_at < ? ORDER BY starts_at')
-    .all(userId, from.toISOString(), to.toISOString()) as Appointment[];
+  return find<Appointment>(db, 'appointments', {
+    where: { user_id: userId },
+    range: { field: 'starts_at', lt: to.toISOString() },
+    filter: (r) => r.ends_at > from.toISOString(),
+    order: [['starts_at', 'asc']],
+  });
 }
 
 export function overlapping(db: DB, userId: number, start: Date, end: Date, excludeId = 0) {
-  return db
-    .prepare('SELECT * FROM appointments WHERE user_id = ? AND id != ? AND starts_at < ? AND ends_at > ?')
-    .all(userId, excludeId, end.toISOString(), start.toISOString()) as Appointment[];
+  return find<Appointment>(db, 'appointments', {
+    where: { user_id: userId },
+    range: { field: 'starts_at', lt: end.toISOString() },
+    filter: (r) => r.id !== excludeId && r.ends_at > start.toISOString(),
+  });
 }
 
 const endOf = (start: Date, a: { ends_at?: string; duration_minutes?: number }, fallbackMin = 30) => {
@@ -90,79 +95,76 @@ const endOf = (start: Date, a: { ends_at?: string; duration_minutes?: number }, 
   return new Date(start.getTime() + (a.duration_minutes || fallbackMin) * 60000);
 };
 
-export function createAppointment(db: DB, userId: number, a: AppointmentInput) {
+export async function createAppointment(db: DB, userId: number, a: AppointmentInput) {
   const start = parseInstant(a.starts_at);
   const end = endOf(start, a);
-  const clash = a.force || a.all_day ? [] : overlapping(db, userId, start, end).filter((x) => !x.all_day);
+  const clash = a.force || a.all_day ? [] : (await overlapping(db, userId, start, end)).filter((x) => !x.all_day);
   if (clash.length) return { ok: false as const, error: 'Orario occupato', conflicts: clash };
-  const r = db
-    .prepare(
-      `INSERT INTO appointments (user_id, title, starts_at, ends_at, contact_name, contact_email, contact_phone, notes, source, location, all_day, color, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      userId,
-      a.title,
-      start.toISOString(),
-      end.toISOString(),
-      a.contact_name || null,
-      a.contact_email || null,
-      a.contact_phone || null,
-      a.notes || null,
-      a.source ?? 'assistente',
-      a.location || null,
-      a.all_day ? 1 : 0,
-      a.color || null,
-      new Date().toISOString(),
-    );
-  return { ok: true as const, appointment: getAppointment(db, userId, Number(r.lastInsertRowid))! };
+  const id = await db.insert(
+    'appointments',
+    withDefaults('appointments', {
+      user_id: userId,
+      title: a.title,
+      starts_at: start.toISOString(),
+      ends_at: end.toISOString(),
+      contact_name: a.contact_name || null,
+      contact_email: a.contact_email || null,
+      contact_phone: a.contact_phone || null,
+      notes: a.notes || null,
+      source: a.source ?? 'assistente',
+      location: a.location || null,
+      all_day: a.all_day ? 1 : 0,
+      color: a.color || null,
+      updated_at: new Date().toISOString(),
+    }),
+  );
+  return { ok: true as const, appointment: (await getAppointment(db, userId, id))! };
 }
 
-export const getAppointment = (db: DB, userId: number, id: number) =>
-  db.prepare('SELECT * FROM appointments WHERE id = ? AND user_id = ?').get(id, userId) as Appointment | undefined;
+export async function getAppointment(db: DB, userId: number, id: number) {
+  const r = (await db.get('appointments', id)) as Appointment | undefined;
+  return r && r.user_id === userId ? r : undefined;
+}
 
-export function updateAppointment(db: DB, userId: number, id: number, patch: Partial<AppointmentInput>) {
-  const cur = getAppointment(db, userId, id);
+export async function updateAppointment(db: DB, userId: number, id: number, patch: Partial<AppointmentInput>) {
+  const cur = await getAppointment(db, userId, id);
   if (!cur) return { ok: false as const, error: 'Appuntamento non trovato' };
   const start = patch.starts_at ? parseInstant(patch.starts_at) : new Date(cur.starts_at);
   const oldMin = (new Date(cur.ends_at).getTime() - new Date(cur.starts_at).getTime()) / 60000;
   const end = endOf(start, { ends_at: patch.ends_at, duration_minutes: patch.duration_minutes }, oldMin);
   const allDay = patch.all_day ?? Boolean(cur.all_day);
-  const clash = patch.force || allDay ? [] : overlapping(db, userId, start, end, id).filter((x) => !x.all_day);
+  const clash = patch.force || allDay ? [] : (await overlapping(db, userId, start, end, id)).filter((x) => !x.all_day);
   if (clash.length) return { ok: false as const, error: 'Orario occupato', conflicts: clash };
   const moved = start.toISOString() !== cur.starts_at;
   const pick = <K extends keyof Appointment>(k: K & keyof AppointmentInput) => (patch[k] !== undefined ? (patch[k] as string) || null : cur[k]);
-  db.prepare(
-    `UPDATE appointments SET title = ?, notes = ?, starts_at = ?, ends_at = ?, location = ?, contact_name = ?, contact_email = ?, contact_phone = ?,
-     all_day = ?, color = ?, updated_at = ?${moved ? ', reminded_24h = 0, reminded_1h = 0' : ''} WHERE id = ?`,
-  ).run(
-    patch.title || cur.title,
-    pick('notes'),
-    start.toISOString(),
-    end.toISOString(),
-    pick('location'),
-    pick('contact_name'),
-    pick('contact_email'),
-    pick('contact_phone'),
-    allDay ? 1 : 0,
-    pick('color'),
-    new Date().toISOString(),
-    id,
-  );
-  return { ok: true as const, appointment: getAppointment(db, userId, id)! };
+  await db.update('appointments', id, {
+    title: patch.title || cur.title,
+    notes: pick('notes'),
+    starts_at: start.toISOString(),
+    ends_at: end.toISOString(),
+    location: pick('location'),
+    contact_name: pick('contact_name'),
+    contact_email: pick('contact_email'),
+    contact_phone: pick('contact_phone'),
+    all_day: allDay ? 1 : 0,
+    color: pick('color'),
+    updated_at: new Date().toISOString(),
+    ...(moved ? { reminded_24h: 0, reminded_1h: 0 } : {}),
+  });
+  return { ok: true as const, appointment: (await getAppointment(db, userId, id))! };
 }
 
-export function cancelAppointment(db: DB, userId: number, id: number) {
-  const cur = getAppointment(db, userId, id);
+export async function cancelAppointment(db: DB, userId: number, id: number) {
+  const cur = await getAppointment(db, userId, id);
   if (!cur) return { ok: false, error: 'Appuntamento non trovato' };
-  db.prepare('DELETE FROM appointments WHERE id = ? AND user_id = ?').run(id, userId);
+  await db.remove('appointments', id);
   return { ok: true, googleEventId: cur.google_event_id };
 }
 
-export function freeSlots(db: DB, userId: number, date: string, durationMin: number, workStart: string, workEnd: string, tz: string, now = new Date()) {
+export async function freeSlots(db: DB, userId: number, date: string, durationMin: number, workStart: string, workEnd: string, tz: string, now = new Date()) {
   const dayStart = zonedToUtc(date, workStart, tz);
   const dayEnd = zonedToUtc(date, workEnd, tz);
-  const busy = listAppointments(db, userId, dayStart, dayEnd);
+  const busy = await listAppointments(db, userId, dayStart, dayEnd);
   const slots: string[] = [];
   const step = 30 * 60000;
   const dur = (durationMin || 30) * 60000;

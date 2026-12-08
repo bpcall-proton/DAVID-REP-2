@@ -89,9 +89,14 @@ Al primo avvio le app chiedono l'indirizzo del server David (es. `https://david.
 Frontend e backend sono sullo stesso dominio, quindi non serve `VITE_API_URL`.
 
 1. Su vercel.com importa il repository `bpcall-proton/david-assistente` (cartella principale, senza impostare un framework).
-2. In Settings → Environment Variables inserisci le variabili di `.env.example`. Obbligatorie: `APP_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `PUBLIC_URL` (l'indirizzo Vercel), `OPENAI_API_KEY`, `CRON_SECRET`.
+2. In Settings → Environment Variables inserisci le variabili di `.env.example`. Obbligatorie: `APP_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `PUBLIC_URL` (l'indirizzo Vercel), `OPENAI_API_KEY`, `CRON_SECRET`, `FIREBASE_SERVICE_ACCOUNT_JSON`, `FIREBASE_WEB_CONFIG_JSON`.
 3. Per promemoria, sincronizzazioni e compiti in background, fai chiamare `GET /api/cron` ogni 5 minuti con l'intestazione `Authorization: Bearer <CRON_SECRET>`: con Vercel Cron (piano Pro) o con un servizio esterno.
 
 Limiti da conoscere:
-- **Database:** su Vercel solo `/tmp` è scrivibile, e non è persistente. Senza un database esterno utenti e dati si perdono e ogni istanza ha i suoi. Va bene per una demo, non per i clienti.
+- **Database:** su Vercel solo `/tmp` è scrivibile e non è persistente, quindi serve Firestore (`FIREBASE_SERVICE_ACCOUNT_JSON`). Senza, David usa SQLite in `/tmp`: utenti e dati si perdono, va bene solo per una demo.
+
+### Firebase (dati e accesso con Google)
+1. Firestore in modalità produzione: il browser non legge mai Firestore, scrive solo il server con il service account.
+2. Authentication → Metodo di accesso → **Google** attivo; Authentication → Impostazioni → **Domini autorizzati**: aggiungi il dominio Vercel.
+3. Test sull'emulatore: `npm run test:firestore -w server` (richiede Java e `firebase-tools`).
 - **Telefonate:** una funzione Vercel dura al massimo 300 s sul piano Hobby (800 s sul Pro), quindi le chiamate lunghe possono interrompersi.

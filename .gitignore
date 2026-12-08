@@ -6,3 +6,4 @@ dist
 web/public/basis
 android/app/build
 .vercel
+firestore-debug.log

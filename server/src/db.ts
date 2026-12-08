@@ -1,8 +1,7 @@
 import Database from 'better-sqlite3';
-import bcrypt from 'bcryptjs';
 import { config } from './config.js';
 
-export type DB = Database.Database;
+export type SqliteDB = Database.Database;
 
 const schema = `
 CREATE TABLE IF NOT EXISTS plans (
@@ -129,6 +128,11 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   finished_at TEXT
 );
+CREATE TABLE IF NOT EXISTS kv (
+  key TEXT PRIMARY KEY,
+  value TEXT,
+  expires_at INTEGER
+);
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   actor_id INTEGER,
@@ -138,28 +142,17 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 `;
 
-export const DEFAULT_PLANS = [
-  { id: 'start', name: 'Start', price_cents: 1900, minutes: 60, ai_credits: 500, description: 'Assistente personale, 60 minuti voce/telefono' },
-  { id: 'pro', name: 'Pro', price_cents: 4900, minutes: 300, ai_credits: 3000, description: 'Segretaria telefonica + WhatsApp, 300 minuti' },
-  { id: 'business', name: 'Business', price_cents: 12900, minutes: 1000, ai_credits: 10000, description: 'Centralino SIP, 1000 minuti, Modalità Pro' },
-];
-
-export function openDb(path = config.dbPath): DB {
+export function openDb(path = config.dbPath): SqliteDB {
   const db = new Database(path);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.exec(schema);
   migrate(db);
-  const insertPlan = db.prepare(
-    'INSERT OR IGNORE INTO plans (id, name, price_cents, minutes, ai_credits, description) VALUES (@id, @name, @price_cents, @minutes, @ai_credits, @description)',
-  );
-  for (const p of DEFAULT_PLANS) insertPlan.run(p);
-  seedAdmin(db);
   return db;
 }
 
 /** Colonne aggiunte dopo la prima versione: le crea sui database esistenti. */
-function migrate(db: DB) {
+function migrate(db: SqliteDB) {
   const add = (table: string, column: string, def: string) => {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
@@ -171,6 +164,7 @@ function migrate(db: DB) {
   add('appointments', 'updated_at', 'TEXT');
   add('memories', 'kind', "TEXT NOT NULL DEFAULT 'nota'");
   add('memories', 'source', "TEXT NOT NULL DEFAULT 'conversazione'");
+  add('users', 'firebase_uid', 'TEXT');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS appointments_google ON appointments (user_id, google_event_id) WHERE google_event_id IS NOT NULL');
   if ((db.pragma('user_version', { simple: true }) as number) < 1) {
     renameToSofia(db);
@@ -179,25 +173,11 @@ function migrate(db: DB) {
 }
 
 /** Una sola volta: l'assistente si chiamava David come il programma, chi non l'aveva rinominata passa a Sofia. */
-export function renameToSofia(db: DB) {
+export function renameToSofia(db: SqliteDB) {
   db.exec(`
     UPDATE settings SET data = json_set(data, '$.profile.assistantName', 'Sofia') WHERE json_extract(data, '$.profile.assistantName') = 'David';
     UPDATE settings SET data = json_set(data, '$.profile.wakeWord', 'sofia') WHERE lower(json_extract(data, '$.profile.wakeWord')) = 'david';
     UPDATE settings SET data = json_set(data, '$.profile.phoneGreeting', 'Buongiorno, sono Sofia, l’assistente virtuale. Come posso aiutarla?')
       WHERE json_extract(data, '$.profile.phoneGreeting') = 'Buongiorno, sono l’assistente virtuale. Come posso aiutarla?';
   `);
-}
-
-function seedAdmin(db: DB) {
-  if (!config.adminPassword) return;
-  const hash = bcrypt.hashSync(config.adminPassword, 10);
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(config.adminEmail) as { id: number } | undefined;
-  if (existing) {
-    db.prepare("UPDATE users SET password_hash = ?, role = 'admin', status = 'active' WHERE id = ?").run(hash, existing.id);
-  } else {
-    const r = db
-      .prepare("INSERT INTO users (email, name, password_hash, role) VALUES (?, 'Amministratore', ?, 'admin')")
-      .run(config.adminEmail, hash);
-    db.prepare('INSERT INTO subscriptions (user_id) VALUES (?)').run(r.lastInsertRowid);
-  }
 }

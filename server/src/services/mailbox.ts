@@ -1,8 +1,8 @@
 import { ImapFlow } from 'imapflow';
 import { simpleParser, type AddressObject } from 'mailparser';
-import type { DB } from '../db.js';
+import { find, withDefaults, type DB } from '../store/index.js';
 import { sendMail } from './mailer.js';
-import { getSettings, saveSettings, type UserSettings } from './settings.js';
+import { activeUsers, getSettings, saveSettings, type UserSettings } from './settings.js';
 
 export type Folder = 'inbox' | 'sent';
 
@@ -52,13 +52,18 @@ async function client(s: UserSettings) {
 
 /** Scarica gli ultimi messaggi di Posta in arrivo e Inviata e li salva nel database. */
 export async function syncMailbox(db: DB, userId: number, limit = 60) {
-  const s = getSettings(db, userId);
+  const s = await getSettings(db, userId);
   const imap = await client(s);
-  const upsert = db.prepare(
-    `INSERT INTO emails (user_id, folder, uid, message_id, in_reply_to, from_name, from_addr, to_addr, cc, subject, date, snippet, body_text, body_html, attachments, seen)
-     VALUES (@user_id, @folder, @uid, @message_id, @in_reply_to, @from_name, @from_addr, @to_addr, @cc, @subject, @date, @snippet, @body_text, @body_html, @attachments, @seen)
-     ON CONFLICT (user_id, folder, message_id) DO UPDATE SET uid = excluded.uid, seen = excluded.seen`,
-  );
+  const existing = new Map((await find<EmailRow>(db, 'emails', { where: { user_id: userId } })).map((e) => [`${e.folder}\n${e.message_id}`, e]));
+  const upsert = async (row: Omit<EmailRow, 'id'> & { user_id: number }) => {
+    const cur = existing.get(`${row.folder}\n${row.message_id}`);
+    if (cur) {
+      if (cur.uid !== row.uid || cur.seen !== row.seen) await db.update('emails', cur.id, { uid: row.uid, seen: row.seen });
+    } else {
+      const id = await db.insert('emails', withDefaults('emails', row));
+      existing.set(`${row.folder}\n${row.message_id}`, { ...row, id });
+    }
+  };
   let count = 0;
   try {
     const boxes = await imap.list();
@@ -75,7 +80,7 @@ export async function syncMailbox(db: DB, userId: number, limit = 60) {
           const p = await simpleParser(m.source);
           const text = (p.text ?? '').slice(0, 100000);
           const from = p.from?.value[0];
-          upsert.run({
+          await upsert({
             user_id: userId,
             folder,
             uid: m.uid,
@@ -103,31 +108,43 @@ export async function syncMailbox(db: DB, userId: number, limit = 60) {
     await imap.logout().catch(() => undefined);
   }
   const lastSync = new Date().toISOString();
-  saveSettings(db, userId, { integrations: { mailLastSync: lastSync } });
+  await saveSettings(db, userId, { integrations: { mailLastSync: lastSync } });
   return { count, lastSync };
 }
 
-export function listEmails(db: DB, userId: number, folder: Folder, q = '', limit = 100) {
-  const like = `%${q}%`;
-  return db
-    .prepare(
-      `SELECT id, folder, from_name, from_addr, to_addr, subject, date, snippet, seen, attachments IS NOT NULL AS has_attachments FROM emails
-       WHERE user_id = ? AND folder = ? AND (? = '' OR subject LIKE ? OR from_addr LIKE ? OR from_name LIKE ? OR to_addr LIKE ? OR snippet LIKE ?)
-       ORDER BY date DESC LIMIT ?`,
-    )
-    .all(userId, folder, q, like, like, like, like, like, limit);
+export async function listEmails(db: DB, userId: number, folder: Folder, q = '', limit = 100) {
+  const needle = q.toLowerCase();
+  const rows = await find<EmailRow>(db, 'emails', {
+    where: { user_id: userId, folder },
+    filter: (e) => !needle || [e.subject, e.from_addr, e.from_name, e.to_addr, e.snippet].some((v) => v?.toLowerCase().includes(needle)),
+    order: [['date', 'desc']],
+    limit,
+  });
+  return rows.map(({ id, folder, from_name, from_addr, to_addr, subject, date, snippet, seen, attachments }) => ({
+    id,
+    folder,
+    from_name,
+    from_addr,
+    to_addr,
+    subject,
+    date,
+    snippet,
+    seen,
+    has_attachments: attachments ? 1 : 0,
+  }));
 }
 
-export function getEmail(db: DB, userId: number, id: number) {
-  return db.prepare('SELECT * FROM emails WHERE id = ? AND user_id = ?').get(id, userId) as EmailRow | undefined;
+export async function getEmail(db: DB, userId: number, id: number) {
+  const e = (await db.get('emails', id)) as (EmailRow & { user_id: number }) | undefined;
+  return e && e.user_id === userId ? e : undefined;
 }
 
 /** Segna come letta in David e, se possibile, anche sul server di posta. */
 export async function markSeen(db: DB, userId: number, e: EmailRow) {
   if (e.seen) return;
-  db.prepare('UPDATE emails SET seen = 1 WHERE id = ?').run(e.id);
+  await db.update('emails', e.id, { seen: 1 });
   if (e.folder !== 'inbox' || !e.uid) return;
-  const imap = await client(getSettings(db, userId));
+  const imap = await client(await getSettings(db, userId));
   try {
     const lock = await imap.getMailboxLock('INBOX');
     try {
@@ -141,25 +158,39 @@ export async function markSeen(db: DB, userId: number, e: EmailRow) {
 }
 
 export async function sendAndStore(db: DB, userId: number, m: { to: string; cc?: string; subject: string; body: string; replyTo?: number }) {
-  const s = getSettings(db, userId);
-  const orig = m.replyTo ? getEmail(db, userId, m.replyTo) : undefined;
+  const s = await getSettings(db, userId);
+  const orig = m.replyTo ? await getEmail(db, userId, m.replyTo) : undefined;
   const info = await sendMail(s, m.to, m.subject, m.body, {
     cc: m.cc || undefined,
     inReplyTo: orig?.message_id,
     references: orig?.message_id,
   });
-  db.prepare(
-    `INSERT OR IGNORE INTO emails (user_id, folder, message_id, in_reply_to, from_addr, to_addr, cc, subject, date, snippet, body_text, seen)
-     VALUES (?, 'sent', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
-  ).run(userId, info.messageId || `local:${Date.now()}`, orig?.message_id ?? null, info.from, m.to, m.cc || null, m.subject, new Date().toISOString(), m.body.slice(0, 180), m.body);
-  db.prepare("INSERT INTO messages (user_id, channel, direction, counterpart, subject, body) VALUES (?, 'email', 'out', ?, ?, ?)").run(userId, m.to, m.subject, m.body);
+  const messageId = info.messageId || `local:${Date.now()}`;
+  if (!(await find(db, 'emails', { where: { user_id: userId, folder: 'sent', message_id: messageId } })).length)
+    await db.insert(
+      'emails',
+      withDefaults('emails', {
+        user_id: userId,
+        folder: 'sent',
+        message_id: messageId,
+        in_reply_to: orig?.message_id ?? null,
+        from_addr: info.from,
+        to_addr: m.to,
+        cc: m.cc || null,
+        subject: m.subject,
+        date: new Date().toISOString(),
+        snippet: m.body.slice(0, 180),
+        body_text: m.body,
+        seen: 1,
+      }),
+    );
+  await db.insert('messages', withDefaults('messages', { user_id: userId, channel: 'email', direction: 'out', counterpart: m.to, subject: m.subject, body: m.body }));
   return { ok: true };
 }
 
 export async function syncAllMailboxes(db: DB) {
-  const rows = db.prepare("SELECT id FROM users WHERE status = 'active'").all() as Array<{ id: number }>;
-  for (const r of rows) {
-    if (!imapConfig(getSettings(db, r.id))) continue;
+  for (const r of await activeUsers(db)) {
+    if (!imapConfig(await getSettings(db, r.id))) continue;
     await syncMailbox(db, r.id).catch(() => undefined);
   }
 }

@@ -1,4 +1,4 @@
-import type { DB } from '../db.js';
+import { find, type DB } from '../store/index.js';
 import { decrypt, encrypt } from '../crypto.js';
 
 export type EngineMode = 'veloce' | 'pro';
@@ -177,13 +177,13 @@ function setPath(o: Obj, path: string, value: unknown) {
   target[last] = value;
 }
 
-function readRaw(db: DB, userId: number): UserSettings {
-  const row = db.prepare('SELECT data FROM settings WHERE user_id = ?').get(userId) as { data: string } | undefined;
+async function readRaw(db: DB, userId: number): Promise<UserSettings> {
+  const row = (await db.get('settings', userId)) as { data: string } | undefined;
   return merge(defaultSettings(), row ? JSON.parse(row.data) : {});
 }
 
-export function getSettings(db: DB, userId: number): UserSettings {
-  const s = readRaw(db, userId) as unknown as Obj;
+export async function getSettings(db: DB, userId: number): Promise<UserSettings> {
+  const s = (await readRaw(db, userId)) as unknown as Obj;
   for (const f of SECRET_FIELDS) {
     const v = getPath(s, f);
     if (typeof v === 'string' && v) setPath(s, f, decrypt(v));
@@ -191,8 +191,8 @@ export function getSettings(db: DB, userId: number): UserSettings {
   return s as unknown as UserSettings;
 }
 
-export function getPublicSettings(db: DB, userId: number) {
-  const s = getSettings(db, userId) as unknown as Obj;
+export async function getPublicSettings(db: DB, userId: number) {
+  const s = (await getSettings(db, userId)) as unknown as Obj;
   for (const f of SECRET_FIELDS) {
     const v = getPath(s, f);
     if (v) setPath(s, f, MASK);
@@ -200,22 +200,23 @@ export function getPublicSettings(db: DB, userId: number) {
   return s as unknown as UserSettings;
 }
 
-export function saveSettings(db: DB, userId: number, patch: unknown): UserSettings {
-  const current = readRaw(db, userId) as unknown as Obj;
+export async function saveSettings(db: DB, userId: number, patch: unknown): Promise<UserSettings> {
+  const current = (await readRaw(db, userId)) as unknown as Obj;
   const next = merge(current as unknown as UserSettings, patch) as unknown as Obj;
   for (const f of SECRET_FIELDS) {
     const v = getPath(next, f);
     if (v === MASK) setPath(next, f, getPath(current, f));
     else if (typeof v === 'string' && v && !v.startsWith('enc:')) setPath(next, f, encrypt(v.trim()));
   }
-  db.prepare('INSERT INTO settings (user_id, data) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET data = excluded.data').run(
-    userId,
-    JSON.stringify(next),
-  );
+  await db.put('settings', userId, { user_id: userId, data: JSON.stringify(next) });
   return getPublicSettings(db, userId);
 }
 
-export function allUserSettings(db: DB): Array<{ userId: number; settings: UserSettings }> {
-  const rows = db.prepare("SELECT s.user_id FROM settings s JOIN users u ON u.id = s.user_id WHERE u.status = 'active'").all() as Array<{ user_id: number }>;
-  return rows.map((r) => ({ userId: r.user_id, settings: getSettings(db, r.user_id) }));
+/** Utenti attivi (id ed email), per i lavori programmati. */
+export const activeUsers = (db: DB) => find<{ id: number; email: string; phone_number: string | null }>(db, 'users', { where: { status: 'active' } });
+
+export async function allUserSettings(db: DB): Promise<Array<{ userId: number; settings: UserSettings }>> {
+  const out: Array<{ userId: number; settings: UserSettings }> = [];
+  for (const u of await activeUsers(db)) if (await db.get('settings', u.id)) out.push({ userId: u.id, settings: await getSettings(db, u.id) });
+  return out;
 }
