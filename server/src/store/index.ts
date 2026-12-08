@@ -178,14 +178,21 @@ export async function kvGet<T>(db: Store, key: string): Promise<T | undefined> {
 export const kvDelete = (db: Store, key: string) => db.remove('kv', key);
 
 export const DEFAULT_PLANS = [
-  { id: 'start', name: 'Start', price_cents: 1900, minutes: 60, ai_credits: 500, description: 'Assistente personale, 60 minuti voce/telefono' },
-  { id: 'pro', name: 'Pro', price_cents: 4900, minutes: 300, ai_credits: 3000, description: 'Segretaria telefonica + WhatsApp, 300 minuti' },
-  { id: 'business', name: 'Business', price_cents: 12900, minutes: 1000, ai_credits: 10000, description: 'Centralino SIP, 1000 minuti, Modalità Pro' },
+  { id: 'start', name: 'Start', price_cents: 1900, minutes: 150, ai_credits: 500, description: 'Assistente personale, 150 minuti voce/telefono' },
+  { id: 'pro', name: 'Pro', price_cents: 4900, minutes: 450, ai_credits: 3000, description: 'Segretaria telefonica + WhatsApp, 450 minuti' },
+  { id: 'business', name: 'Business', price_cents: 12900, minutes: 1300, ai_credits: 10000, description: 'Centralino SIP, 1300 minuti, Modalità Pro' },
 ];
+/** Minuti del listino precedente: i piani mai modificati dall'admin passano al listino nuovo. */
+const OLD_PLAN_MINUTES: Record<string, number> = { start: 60, pro: 300, business: 1000 };
 
 /** Piani predefiniti e account amministratore (ADMIN_EMAIL / ADMIN_PASSWORD). */
 export async function initStore(db: Store) {
-  for (const p of DEFAULT_PLANS) if (!(await db.get('plans', p.id))) await db.put('plans', p.id, withDefaults('plans', p));
+  for (const p of DEFAULT_PLANS) {
+    const cur = await db.get('plans', p.id);
+    if (!cur) await db.put('plans', p.id, withDefaults('plans', p));
+    else if (cur.minutes === OLD_PLAN_MINUTES[p.id] && cur.price_cents === p.price_cents)
+      await db.update('plans', p.id, { minutes: p.minutes, description: String(cur.description ?? '').replace(String(OLD_PLAN_MINUTES[p.id]), String(p.minutes)) });
+  }
   if (!config.adminPassword) return;
   const existing = await findOne<{ id: number; password_hash: string; role: string; status: string }>(db, 'users', { where: { email: config.adminEmail } });
   if (existing) {
