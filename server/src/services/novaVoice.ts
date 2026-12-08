@@ -1,6 +1,6 @@
 import { config } from '../config.js';
 import type { DB } from '../store/index.js';
-import { buildInstructions, toolsFor } from './assistant.js';
+import { buildInstructions, toolsFor, type ToolDef } from './assistant.js';
 import { openaiFor } from './openai.js';
 import { getSettings, type UserSettings } from './settings.js';
 import { runTool } from './tools.js';
@@ -15,6 +15,37 @@ export function novaSession(s: UserSettings) {
     tools: [], tool_choice: 'none',
   };
 }
+export const askLunaTool: ToolDef = {
+  type: 'function',
+  name: 'ask_luna',
+  description: 'Passa a Luna, il modello che ragiona, una richiesta complessa in più passaggi (organizzare più impegni, confrontare opzioni, preparare un testo). Per le richieste semplici usa direttamente gli altri strumenti.',
+  parameters: { type: 'object', properties: { request: { type: 'string', description: 'La richiesta completa del titolare con tutti i dettagli' } }, required: ['request'] },
+};
+
+/** Voce diretta: gpt-realtime risponde subito e chiama gli strumenti da sola; Luna solo per i compiti complessi. */
+export function directSession(s: UserSettings, knowledge: string) {
+  return {
+    type: 'realtime' as const,
+    model: config.realtimeModel,
+    instructions: [
+      buildInstructions('web', s, knowledge),
+      novaExpression,
+      'Rispondi subito e in modo breve a ciò che il titolare ha detto davvero. Se una parola importante (nome, città, data, numero) è incerta, chiedi una conferma breve invece di indovinare.',
+      'Ignora tosse, rumori, musica, TV e voci di sottofondo: non sono richieste.',
+      'Per agenda, messaggi, ricerche e memoria usa direttamente gli strumenti; usa ask_luna solo per richieste complesse in più passaggi. Mentre aspetti un risultato di’ una breve frase d’attesa e non inventarlo.',
+    ].join('\n'),
+    audio: {
+      input: {
+        noise_reduction: { type: 'near_field' as const },
+        transcription: { model: config.transcribeModel, language: s.profile.language || 'it' },
+        turn_detection: { type: 'server_vad' as const, threshold: 0.7, prefix_padding_ms: 300, silence_duration_ms: 500, create_response: true, interrupt_response: true },
+      },
+      output: { voice: config.novaVoice },
+    },
+    tools: [...toolsFor('web', s), askLunaTool],
+  };
+}
+
 export type NovaMessage = { role: 'user' | 'assistant'; content: string };
 export async function novaReply(db: DB, userId: number, history: NovaMessage[], message: string, knowledge: string) {
   const s = await getSettings(db, userId);

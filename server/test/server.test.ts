@@ -132,6 +132,35 @@ describe('voce GPT-Live', () => {
     expect(session.tool_choice).toBe('none');
   });
 
+  it('voce diretta: gpt-realtime-2.1 risponde da sola, con gli strumenti e ask_luna', async () => {
+    const { config } = await import('../src/config.js');
+    const h = await voiceUser('diretta@test.it');
+    let body = '';
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (!String(url).startsWith('https://')) return new Response('');
+      urls.push(String(url));
+      if (String(url).includes('/realtime/calls')) {
+        body = await new Response(init.body as BodyInit).text();
+        return new Response('v=0 diretta', { status: 201, headers: { 'content-type': 'application/sdp' } });
+      }
+      const usage = { prompt_tokens: 100, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 40 } };
+      return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Fatto, ho organizzato tutto.' } }], usage }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    config.voiceMode = 'direct';
+    try {
+      const r = await app.inject({ method: 'POST', url: '/api/live/session', headers: h, payload: { sdp: 'v=0 offer sdp' } });
+      expect(r.json()).toMatchObject({ api: 'realtime', model: 'gpt-realtime-2.1', sdp: 'v=0 diretta' });
+      expect(urls).toHaveLength(1);
+      for (const t of ['server_vad', '"silence_duration_ms":500', '"create_response":true', 'ask_luna', 'create_appointment', 'gpt-4o-mini-transcribe'])
+        expect(body).toContain(t);
+      const luna = await app.inject({ method: 'POST', url: '/api/tools/call', headers: h, payload: { name: 'ask_luna', args: { request: 'organizza la settimana' } } });
+      expect(luna.json()).toMatchObject({ output: { answer: 'Fatto, ho organizzato tutto.' }, usage: { backend_in: 60, backend_cached: 40, backend_out: 20 } });
+    } finally {
+      config.voiceMode = 'legacy';
+    }
+  });
+
   it('istruzioni e strumenti di Sofia per GPT-Live', async () => {
     const s = await getSettings(db, await newUser('prompt@a.it'));
     expect(buildLiveInstructions(s)).toContain('scherzosa');

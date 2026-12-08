@@ -27,7 +27,7 @@ import {
 } from '../services/billing.js';
 import { openaiFor, voiceFor } from '../services/openai.js';
 import { getPublicSettings, getSettings, saveSettings } from '../services/settings.js';
-import { novaSession, novaReply, type NovaMessage } from '../services/novaVoice.js';
+import { directSession, novaSession, novaReply, type NovaMessage } from '../services/novaVoice.js';
 import { runTool } from '../services/tools.js';
 import { learnFromConversation, ownerKnowledge } from '../services/memory.js';
 
@@ -319,6 +319,10 @@ export const userRoutes =
       const opening = firstText?.trim()
         ? `Il titolare ti ha appena chiamata per nome e ha detto: «${firstText.trim()}». Rispondi subito a questo.`
         : 'Il titolare ti ha appena chiamata per nome: salutalo con calore in una frase breve e chiedi cosa gli serve.';
+      if (config.voiceMode === 'direct') {
+        const res = await client.realtime.calls.create({ sdp, session: directSession(s, knowledge) as any });
+        return { api: 'realtime', model: config.realtimeModel, sdp: await res.text(), ...(await openVoice(uid(req))) };
+      }
       if (config.voiceMode === 'nova') {
         const res = await client.realtime.calls.create({ sdp, session: novaSession(s) as any });
         return { api: 'nova', model: config.novaRealtimeModel, sdp: await res.text(), ...(await openVoice(uid(req), 'nova')) };
@@ -395,6 +399,10 @@ export const userRoutes =
 
     app.post('/tools/call', async (req) => {
       const { name, args } = z.object({ name: z.string(), args: z.record(z.string(), z.any()).default({}) }).parse(req.body);
+      if (name === 'ask_luna') {
+        const r = await novaReply(db, uid(req), [], String(args.request ?? '').slice(0, 2000), await ownerKnowledge(db, uid(req)));
+        return { output: { answer: r.text }, usage: r.usage, panels: r.panels };
+      }
       return { output: await runTool(db, uid(req), name, args, 'web') };
     });
   };
