@@ -22,6 +22,23 @@ export const askLunaTool: ToolDef = {
   parameters: { type: 'object', properties: { request: { type: 'string', description: 'La richiesta completa del titolare con tutti i dettagli' } }, required: ['request'] },
 };
 
+export const endConversationTool: ToolDef = {
+  type: 'function',
+  name: 'end_conversation',
+  description: 'Chiude la conversazione vocale quando il titolare si congeda (es. «ciao», «a dopo», «basta così», «grazie, è tutto»). Prima saluta in una frase breve.',
+  parameters: { type: 'object', properties: {} },
+};
+
+/** Riconoscimento a orecchio di chi parla: il titolare è chi apre la sessione, gli altri vanno presentati. */
+export function speakerRules(owner: string) {
+  return [
+    `Il titolare è ${owner}: di norma è la voce che ti ha chiamata. Distingui le persone dalla voce (timbro, età, tono).`,
+    'Se senti una voce diversa da quella del titolare che ti parla da vicino, non presumere che sia lui. Se il titolare ti presenta qualcuno («questa è mia figlia Giulia»), salutalo per nome, ricorda per tutta la conversazione chi è e rivolgiti a chi sta parlando.',
+    'Agenda, appuntamenti, messaggi, email, telefonate e memoria delle preferenze li usi solo su richiesta del titolare. Se lo chiede un’altra persona, chiedi conferma al titolare; non salvare come preferenze del titolare quelle degli altri.',
+    'Se non sei sicura di chi stia parlando, chiedilo con naturalezza.',
+  ].join('\n');
+}
+
 /** Voce diretta: gpt-realtime risponde subito e chiama gli strumenti da sola; Luna solo per i compiti complessi. */
 export function directSession(s: UserSettings, knowledge: string) {
   return {
@@ -31,7 +48,9 @@ export function directSession(s: UserSettings, knowledge: string) {
       buildInstructions('web', s, knowledge),
       novaExpression,
       'Rispondi subito e in modo breve a ciò che il titolare ha detto davvero. Se una parola importante (nome, città, data, numero) è incerta, chiedi una conferma breve invece di indovinare.',
-      'Ignora tosse, rumori, musica, TV e voci di sottofondo: non sono richieste.',
+      'Ignora tosse, rumori, musica, TV e voci lontane: non sono richieste.',
+      speakerRules(s.profile.ownerName || 'il titolare'),
+      'Se il titolare all’inizio ti dice «ciao» ti sta salutando: rispondi. Se invece si congeda («ciao», «a dopo», «basta così», «grazie, è tutto»), salutalo in una frase breve e chiama end_conversation.',
       'Per agenda, messaggi, ricerche e memoria usa direttamente gli strumenti; usa ask_luna solo per richieste complesse in più passaggi. Mentre aspetti un risultato di’ una breve frase d’attesa e non inventarlo.',
     ].join('\n'),
     audio: {
@@ -42,7 +61,7 @@ export function directSession(s: UserSettings, knowledge: string) {
       },
       output: { voice: config.novaVoice },
     },
-    tools: [...toolsFor('web', s), askLunaTool],
+    tools: [...toolsFor('web', s), askLunaTool, endConversationTool],
   };
 }
 

@@ -46,6 +46,8 @@ export class RealtimeVoice {
   private userTimer = 0;
   private replyTimer = 0;
   private closeTimer = 0;
+  /** Il titolare si è congedato: si chiude appena finisce il saluto. */
+  private ending = false;
   private lastActivity = 0;
   private userText = '';
   private assistantText = '';
@@ -233,6 +235,7 @@ export class RealtimeVoice {
         break;
       case 'output_audio_buffer.stopped':
       case 'output_audio_buffer.cleared':
+        if (this.ending) { this.disconnect(); break; }
         if (this.api === 'nova') this.novaFinish?.();
         this.setStatus('ready');
         break;
@@ -270,6 +273,12 @@ export class RealtimeVoice {
         const calls = (ev.response?.output ?? []).filter((o: any) => o.type === 'function_call');
         if (!calls.length) {
           if (this.status === 'thinking') this.setStatus('ready');
+          break;
+        }
+        if (calls.some((c: ToolCall) => c.name === 'end_conversation')) {
+          this.ending = true;
+          window.setTimeout(() => this.status !== 'speaking' && this.disconnect(), 1500);
+          this.closeTimer = window.setTimeout(() => this.teardown(), 8000);
           break;
         }
         await Promise.all(calls.map((c: ToolCall) => this.runTool(c)));
@@ -408,6 +417,7 @@ export class RealtimeVoice {
     window.clearTimeout(this.replyTimer);
     window.clearTimeout(this.closeTimer);
     this.closeTimer = 0;
+    this.ending = false;
     this.finishUser();
     if (this.assistantText.trim()) this.on.transcript('assistant', this.assistantText.trim(), true);
     this.assistantText = '';
