@@ -32,12 +32,13 @@ export async function buildApp(db: DB, opts: { verifyIdToken?: VerifyIdToken } =
     }
   });
   // Prima delle route: i plugin registrati con await ereditano solo l'handler già impostato.
-  app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
+  app.setErrorHandler((err: Error & { statusCode?: number; status?: number }, _req, reply) => {
     if (err instanceof ZodError) {
       const i = err.issues[0];
       return reply.code(400).send({ error: `Dato non valido${i?.path.length ? ` (${i.path.join('.')})` : ''}: ${i?.message ?? 'controlla i campi'}` });
     }
-    const code = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    const status = err.statusCode ?? err.status;
+    const code = status && status >= 400 && status < 600 ? status : 500;
     if (code >= 500) app.log.error(err);
     reply.code(code).send({ error: err.message || 'Errore' });
   });
