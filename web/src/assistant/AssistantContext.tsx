@@ -86,7 +86,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             if (last && last.role === role && role === 'assistant' && (!final || last.text.length <= t.length) && last.id === lineId.current)
               return [...ls.slice(0, -1), { ...last, text: t }];
             lineId.current++;
-            return [...ls.slice(-7), { id: lineId.current, role, text: t }];
+            return [...ls.slice(-199), { id: lineId.current, role, text: t }];
           });
         },
         panel: (p) => {

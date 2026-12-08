@@ -9,6 +9,7 @@ type Rec = {
   interimResults: boolean;
   start: () => void;
   stop: () => void;
+  abort: () => void;
   onresult: ((e: any) => void) | null;
   onend: (() => void) | null;
   onerror: ((e: any) => void) | null;
@@ -32,6 +33,9 @@ export class WakeWord {
   private rec: Rec | null = null;
   private active = false;
   private cooldown = 0;
+  /** Risveglio in attesa che il riconoscimento rilasci il microfono (sui telefoni non si può usare in due). */
+  private pending: (() => void) | null = null;
+  private retryOnTap = () => this.start();
 
   constructor(
     private word: string,
@@ -54,13 +58,20 @@ export class WakeWord {
         if (!hit || !e.results[i].isFinal || Date.now() < this.cooldown) continue;
         this.cooldown = Date.now() + 2500;
         const rest = text.slice(text.indexOf(hit) + hit.length).replace(/^[\s,.!?]+/, '').trim();
-        this.onWake(rest);
+        this.wake(rest);
       }
     };
     rec.onerror = (e: any) => {
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') this.active = false;
+      if (e.error !== 'not-allowed' && e.error !== 'service-not-allowed') return;
+      // Su iPhone e su alcuni Android l'ascolto parte solo dopo un tocco: riprova al prossimo tocco sullo schermo.
+      this.active = false;
+      this.rec = null;
+      document.addEventListener('pointerdown', this.retryOnTap, { once: true });
     };
     rec.onend = () => {
+      const go = this.pending;
+      this.pending = null;
+      if (go) return go();
       if (this.active) setTimeout(() => this.active && this.safeStart(), 250);
     };
     this.rec = rec;
@@ -75,9 +86,24 @@ export class WakeWord {
     }
   }
 
+  /** Ferma l'ascolto e avvia la conversazione solo quando il microfono è libero. */
+  private wake(rest: string) {
+    this.active = false;
+    let done = false;
+    const go = () => {
+      if (done) return;
+      done = true;
+      this.onWake(rest);
+    };
+    this.pending = go;
+    setTimeout(go, 600);
+    this.rec?.abort();
+  }
+
   stop() {
     this.active = false;
-    this.rec?.stop();
+    document.removeEventListener('pointerdown', this.retryOnTap);
+    this.rec?.abort();
     this.rec = null;
   }
 }

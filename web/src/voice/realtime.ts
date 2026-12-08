@@ -29,6 +29,9 @@ function iceGathered(pc: RTCPeerConnection, ms = 3000) {
   });
 }
 
+/** Mezzo secondo di silenzio: serve solo a sbloccare l'audio sui telefoni. */
+const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+
 /** Conversazione vocale diretta via WebRTC: GPT-Live (full duplex, con Luna per gli strumenti) o, di riserva, GPT Realtime. */
 export class RealtimeVoice {
   private pc: RTCPeerConnection | null = null;
@@ -64,6 +67,14 @@ export class RealtimeVoice {
     private idleSeconds = 25,
   ) {
     this.audio.autoplay = true;
+    this.audio.setAttribute('playsinline', '');
+    // I telefoni fanno suonare l'audio solo dopo un tocco: al primo tocco sblocco il lettore, così Sofia si sente anche quando la chiami a voce.
+    const unlock = () => {
+      if (this.audio.srcObject) return;
+      this.audio.src = SILENCE;
+      this.audio.play().then(() => this.audio.pause(), () => undefined).finally(() => this.audio.removeAttribute('src'));
+    };
+    document.addEventListener('pointerdown', unlock, { once: true, capture: true });
   }
 
   private setStatus(s: VoiceStatus) {
@@ -97,6 +108,8 @@ export class RealtimeVoice {
       pc.ontrack = (e) => {
         const stream = e.streams[0] ?? new MediaStream([e.track]);
         this.audio.srcObject = stream;
+        void this.audio.play().catch(() => this.on.error('Tocca lo schermo per sentire la risposta'));
+        void this.ctx?.resume().catch(() => undefined);
         const src = this.ctx!.createMediaStreamSource(stream);
         this.lipsync = new LipSync(this.ctx!, src);
         this.lipsync.enableVisemes().catch(() => {

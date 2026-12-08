@@ -167,8 +167,10 @@ export async function cancelAppointment(db: DB, userId: number, id: number) {
 }
 
 export async function freeSlots(db: DB, userId: number, date: string, durationMin: number, workStart: string, workEnd: string, tz: string, now = new Date()) {
-  const dayStart = zonedToUtc(date, workStart, tz);
-  const dayEnd = zonedToUtc(date, workEnd, tz);
+  return freeBetween(db, userId, zonedToUtc(date, workStart, tz), zonedToUtc(date, workEnd, tz), durationMin, now);
+}
+
+async function freeBetween(db: DB, userId: number, dayStart: Date, dayEnd: Date, durationMin: number, now: Date) {
   const busy = await listAppointments(db, userId, dayStart, dayEnd);
   const slots: string[] = [];
   const step = 30 * 60000;
@@ -185,21 +187,27 @@ export async function freeSlots(db: DB, userId: number, date: string, durationMi
 export const formatLocal = (iso: string, tz: string) =>
   new Intl.DateTimeFormat('it-IT', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
 
-export async function checkAvailability(db: DB, userId: number, startsAt: string, durationMin: number, workStart: string, workEnd: string, tz: string, now = new Date()) {
+/** Con workStart/workEnd a null (impegni del titolare) l'orario di lavoro non conta: le alternative sono vicine all'ora chiesta. */
+export async function checkAvailability(db: DB, userId: number, startsAt: string, durationMin: number, workStart: string | null, workEnd: string | null, tz: string, now = new Date()) {
   const start = parseInstant(startsAt);
   const end = new Date(start.getTime() + (durationMin || 30) * 60000);
   const conflicts = (await overlapping(db, userId, start, end)).filter((x) => !x.all_day);
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(start);
-  const outside = start < zonedToUtc(day, workStart, tz) || end > zonedToUtc(day, workEnd, tz);
+  const hours = workStart !== null && workEnd !== null;
+  const outside = hours && (start < zonedToUtc(day, workStart, tz) || end > zonedToUtc(day, workEnd, tz));
   const past = start < now;
   const free = !conflicts.length && !past;
+  const alternatives = () =>
+    workStart !== null && workEnd !== null
+      ? freeSlots(db, userId, day, durationMin, workStart, workEnd, tz, now)
+      : freeBetween(db, userId, new Date(start.getTime() - 2 * 3600000), new Date(start.getTime() + 3 * 3600000), durationMin, now);
   return {
     libero: free,
     quando: formatLocal(start.toISOString(), tz),
     nel_passato: past,
     fuori_orario: outside,
     occupato_da: conflicts.map((c) => ({ id: c.id, titolo: c.title, quando: formatLocal(c.starts_at, tz) })),
-    alternative: free && !outside ? [] : (await freeSlots(db, userId, day, durationMin, workStart, workEnd, tz, now)).slice(0, 3).map((iso) => ({ starts_at: iso, quando: formatLocal(iso, tz) })),
+    alternative: free && !outside ? [] : (await alternatives()).slice(0, 3).map((iso) => ({ starts_at: iso, quando: formatLocal(iso, tz) })),
   };
 }
 
