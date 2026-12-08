@@ -1,7 +1,6 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
-import fastifyStatic from '@fastify/static';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -45,7 +44,9 @@ export async function buildApp(db: DB, opts: { verifyIdToken?: VerifyIdToken } =
   await app.register(webhookRoutes(db), { prefix: '/api/webhooks' });
 
   const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');
-  if (existsSync(webDist)) {
+  // Su Vercel il frontend è un servizio separato
+  if (!process.env.VERCEL && existsSync(webDist)) {
+    const { default: fastifyStatic } = await import('@fastify/static');
     await app.register(fastifyStatic, { root: webDist });
     app.setNotFoundHandler((req, reply) => (req.url.startsWith('/api/') ? reply.code(404).send({ error: 'Non trovato' }) : reply.sendFile('index.html')));
   }
