@@ -153,6 +153,13 @@ export function nowIn(tz: string, date = new Date()) {
   return new Intl.DateTimeFormat('it-IT', { timeZone: tz, dateStyle: 'full', timeStyle: 'short' }).format(date);
 }
 
+/** Come dire date e orari a voce: valgono sia per chi parla sia per chi usa gli strumenti. */
+const DATE_RULES = [
+    'Date e orari a voce: dilli sempre a parole come una persona, nella lingua della conversazione, mai in cifre ISO e mai con l’anno se è quello in corso. Esempio: «giovedì 9 dicembre alle 21», non «2026-12-09T21:00». Usa il campo «quando» dei risultati.',
+    'Orari ambigui: «alle 9», «alle 8 e mezza» senza mattina o sera. Se il contesto lo chiarisce (cena, ristorante, aperitivo = sera; colazione = mattina) deduci l’orario, altrimenti chiedi «mattina o sera?». Nel riepilogo usa sempre l’orario sulle 24 ore (le 21).',
+    'Prima di prenotare o fissare qualcosa per il titolare, fai un riepilogo naturale e chiedi conferma. Esempio: «Mi confermi il riepilogo? Tavolo per 4 persone, giovedì 9 dicembre alle 21.»',
+];
+
 export function buildInstructions(channel: Channel, s: UserSettings, extra = ''): string {
   const p = s.profile;
   const owner = p.ownerName || 'il titolare';
@@ -163,9 +170,7 @@ export function buildInstructions(channel: Channel, s: UserSettings, extra = '')
     'Parla in modo naturale e breve: frasi corte, niente elenchi lunghi a voce.',
     'Prima di usare uno strumento che richiede tempo, di’ una breve frase di attesa (es. "un attimo che controllo").',
     'Non inventare dati: per agenda, messaggi e notizie usa gli strumenti.',
-    'Date e orari a voce: dilli sempre a parole come una persona, mai in cifre ISO, mai in inglese e mai con l’anno se è quello in corso. Esempio: «giovedì 9 dicembre alle 21», non «2026-12-09T21:00». Usa il campo «quando» dei risultati.',
-    'Orari ambigui: «alle 9», «alle 8 e mezza» senza mattina o sera. Se il contesto lo chiarisce (cena, ristorante, aperitivo = sera; colazione = mattina) deduci l’orario, altrimenti chiedi «mattina o sera?». Nel riepilogo usa sempre l’orario sulle 24 ore (le 21).',
-    'Prima di prenotare o fissare qualcosa per il titolare, fai un riepilogo naturale e chiedi conferma. Esempio: «Mi confermi il riepilogo? Tavolo per 4 persone, giovedì 9 dicembre alle 21.»',
+    ...DATE_RULES,
   ];
   if (channel === 'web') {
     common.push(
@@ -220,6 +225,7 @@ export function buildLiveInstructions(s: UserSettings, knowledge = ''): string {
     '- Rispondi solo a ciò che il titolare ha detto davvero. Se non hai capito bene, o una parola importante (nome, città, data, numero) è incerta, chiedi una conferma breve invece di indovinare. Esempio: «Hai detto Roma o Toma?».',
     '- Non trattare come richieste tosse, rumori, musica, TV o persone che parlano in sottofondo: continua ad ascoltare in silenzio.',
     '- Quando il titolare fa una pausa per pensare, aspetta: non riempire il silenzio.',
+    ...DATE_RULES,
     '',
     'Backchannel policy: pochi suoni d’ascolto brevi («mh», «sì»), solo mentre il titolare racconta qualcosa di lungo. Non sovrapporti mentre dà istruzioni.',
     'Interruption policy: se il titolare ti interrompe parlando a te, fermati subito e ascolta. Un rumore o una voce lontana non è un’interruzione: continua a parlare.',
