@@ -1,5 +1,7 @@
 # David — integrazione voce BPCall NOVA 5.4
 
+> Modalità predefinita ora `VOICE_MODE=direct`: gpt-realtime-2.1 risponde subito (circa 1 s) e chiama gli strumenti; Luna (`ask_luna`) solo per i compiti complessi. NOVA resta disponibile con `VOICE_MODE=nova` (2,5–4 s per risposta).
+
 La modalità NOVA è predefinita per il microfono dell'assistente (web, desktop Electron, app mobile dopo ricompilazione). Il sito, l'avatar, il wake word, gli strumenti, le credenziali, i database e le integrazioni originali restano in sede. Il centralino SIP/telefonico conserva il suo percorso originale: non è stato migrato al flusso NOVA.
 
 ## Vercel — Settings → Environment Variables

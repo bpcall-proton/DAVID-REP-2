@@ -123,6 +123,7 @@ export class RealtimeVoice {
         this.setStatus('ready');
         if (firstText) this.sendText(firstText);
         else if (this.api === 'nova') this.enqueueNova('Il titolare ti ha chiamata per nome. Salutalo brevemente e chiedi cosa gli serve.');
+        else if (this.api === 'realtime') this.send({ type: 'response.create', response: { instructions: 'Il titolare ti ha appena chiamata per nome: salutalo con calore in una frase breve e chiedi cosa gli serve.' } });
       };
       await pc.setRemoteDescription({ type: 'answer', sdp: s.sdp });
       pc.onconnectionstatechange = () => ['failed', 'closed', 'disconnected'].includes(pc.connectionState) && this.teardown();
@@ -375,7 +376,10 @@ export class RealtimeVoice {
       output = { ok: true };
     } else {
       try {
-        output = (await api<{ output: unknown }>('/tools/call', { body: { name: call.name, args } })).output;
+        const r = await api<{ output: unknown; usage?: Record<string, number>; panels?: string[] }>('/tools/call', { body: { name: call.name, args } });
+        output = r.output;
+        for (const [k, v] of Object.entries(r.usage ?? {})) this.usage[k] = (this.usage[k] ?? 0) + v;
+        for (const panel of r.panels ?? []) this.on.panel(panel);
       } catch (e) {
         output = { error: (e as Error).message };
       }

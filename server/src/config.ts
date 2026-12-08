@@ -14,7 +14,8 @@ export const config = {
   openaiKey: env.OPENAI_API_KEY ?? '',
   realtimeModel: env.REALTIME_MODEL ?? 'gpt-realtime-2.1',
   transcribeModel: env.TRANSCRIBE_MODEL ?? 'gpt-4o-mini-transcribe',
-  voiceMode: env.VOICE_MODE ?? 'nova',
+  /** direct = gpt-realtime risponde subito e usa gli strumenti; nova = Luna prepara ogni risposta; legacy = GPT-Live. */
+  voiceMode: env.VOICE_MODE ?? 'direct',
   novaRealtimeModel: env.NOVA_REALTIME_MODEL ?? 'gpt-realtime-2.1',
   novaReasoningModel: env.NOVA_REASONING_MODEL ?? 'gpt-6-luna',
   novaTranscribeModel: env.NOVA_TRANSCRIBE_MODEL ?? 'gpt-4o-mini-transcribe',
