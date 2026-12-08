@@ -57,8 +57,12 @@ export function parseLearned(raw: string): Learned[] {
 const recent = (db: DB, userId: number, limit: number) => find<MemoryRow>(db, 'memories', { where: { user_id: userId }, order: [['id', 'desc']], limit });
 
 export async function addMemory(db: DB, userId: number, content: string, kind: MemoryKind = 'nota', source = 'conversazione'): Promise<boolean> {
-  const known = (await recent(db, userId, 300)).map((m) => m.content);
-  if (isDuplicate(content, known)) return false;
+  const rows = await recent(db, userId, 300);
+  if (kind === 'regola') {
+    // Una correzione sostituisce i ricordi quasi uguali (es. con un «non» in più) invece di essere scartata.
+    if (rows.some((m) => norm(m.content) === norm(content))) return false;
+    for (const m of rows) if (isDuplicate(content, [m.content])) await db.remove('memories', m.id);
+  } else if (isDuplicate(content, rows.map((m) => m.content))) return false;
   await db.insert('memories', withDefaults('memories', { user_id: userId, content, kind, source }));
   return true;
 }
