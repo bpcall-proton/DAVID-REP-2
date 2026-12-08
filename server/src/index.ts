@@ -1,10 +1,11 @@
 import Fastify from 'fastify';
-import { config } from './config.js';
-import { createStore, initStore } from './store/index.js';
-import { buildApp } from './buildApp.js';
-import { startScheduler } from './services/scheduler.js';
+
+const port = Number(process.env.PORT ?? 8787);
 
 async function start() {
+  const { createStore, initStore } = await import('./store/index.js');
+  const { buildApp } = await import('./buildApp.js');
+  const { startScheduler } = await import('./services/scheduler.js');
   const db = await createStore();
   await initStore(db);
   const app = await buildApp(db);
@@ -23,4 +24,4 @@ function startupFailure(err: unknown) {
 }
 
 const app = await start().catch(startupFailure);
-await app.listen({ port: config.port, host: '0.0.0.0' });
+await app.listen({ port, host: '0.0.0.0' });
