@@ -184,3 +184,48 @@ export async function freeSlots(db: DB, userId: number, date: string, durationMi
 
 export const formatLocal = (iso: string, tz: string) =>
   new Intl.DateTimeFormat('it-IT', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+
+export async function checkAvailability(db: DB, userId: number, startsAt: string, durationMin: number, workStart: string, workEnd: string, tz: string, now = new Date()) {
+  const start = parseInstant(startsAt);
+  const end = new Date(start.getTime() + (durationMin || 30) * 60000);
+  const conflicts = (await overlapping(db, userId, start, end)).filter((x) => !x.all_day);
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(start);
+  const outside = start < zonedToUtc(day, workStart, tz) || end > zonedToUtc(day, workEnd, tz);
+  const past = start < now;
+  const free = !conflicts.length && !past;
+  return {
+    libero: free,
+    quando: formatLocal(start.toISOString(), tz),
+    nel_passato: past,
+    fuori_orario: outside,
+    occupato_da: conflicts.map((c) => ({ id: c.id, titolo: c.title, quando: formatLocal(c.starts_at, tz) })),
+    alternative: free ? [] : (await freeSlots(db, userId, day, durationMin, workStart, workEnd, tz, now)).slice(0, 3).map((iso) => ({ starts_at: iso, quando: formatLocal(iso, tz) })),
+  };
+}
+
+const phoneKey = (n: string) => n.replace(/\D/g, '').slice(-9);
+
+/** Chi ha già prenotato con questo numero: per riconoscere chi richiama e chiamarlo per nome. */
+export async function knownContact(db: DB, userId: number, phone: string, tz: string) {
+  const key = phoneKey(phone || '');
+  if (key.length < 6) return undefined;
+  const mine = await find<Appointment>(db, 'appointments', {
+    where: { user_id: userId },
+    filter: (r) => Boolean(r.contact_phone && r.contact_name && phoneKey(r.contact_phone) === key),
+    order: [['starts_at', 'desc']],
+  });
+  if (!mine.length) return undefined;
+  const upcoming = mine.filter((a) => a.starts_at > new Date().toISOString()).reverse();
+  return {
+    name: mine[0].contact_name!,
+    email: mine.find((a) => a.contact_email)?.contact_email ?? null,
+    upcoming: upcoming.slice(0, 3).map((a) => ({ id: a.id, title: a.title, quando: formatLocal(a.starts_at, tz) })),
+  };
+}
+
+export async function knownCallerNote(db: DB, userId: number, phone: string, tz: string) {
+  const c = await knownContact(db, userId, phone, tz);
+  if (!c) return '';
+  const next = c.upcoming.length ? ` Ha in agenda: ${c.upcoming.map((u) => `«${u.title}» ${u.quando} (id ${u.id})`).join('; ')}.` : '';
+  return `Numero già noto: è ${c.name}, che ha già prenotato in passato. Salutalo per nome; se dice di essere un’altra persona, credigli.${next}`;
+}

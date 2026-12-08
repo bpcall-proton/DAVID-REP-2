@@ -4,7 +4,7 @@ import { CREDIT_COST, consumeCredits } from './billing.js';
 import { openaiFor } from './openai.js';
 import { getSettings } from './settings.js';
 
-export const MEMORY_KINDS = ['preferenza', 'abitudine', 'contatto', 'nota', 'consiglio'] as const;
+export const MEMORY_KINDS = ['regola', 'preferenza', 'abitudine', 'contatto', 'nota', 'consiglio'] as const;
 export type MemoryKind = (typeof MEMORY_KINDS)[number];
 
 export interface Learned {
@@ -67,10 +67,12 @@ export async function addMemory(db: DB, userId: number, content: string, kind: M
 export async function ownerKnowledge(db: DB, userId: number): Promise<string> {
   const s = await getSettings(db, userId);
   const all = await find<MemoryRow>(db, 'memories', { where: { user_id: userId }, order: [['id', 'desc']] });
-  const rows = all.filter((m) => m.kind !== 'consiglio').slice(0, 60);
+  const rules = all.filter((m) => m.kind === 'regola').slice(0, 40);
+  const rows = all.filter((m) => m.kind !== 'consiglio' && m.kind !== 'regola').slice(0, 60);
   const weekAgo = sqlTime(new Date(Date.now() - 7 * 86400000));
   const tips = s.automations.proactiveTips ? all.filter((m) => m.kind === 'consiglio' && m.created_at >= weekAgo).slice(0, 3) : [];
   const out: string[] = [];
+  if (rules.length) out.push('Regole che il titolare ti ha insegnato correggendoti: seguile sempre, hanno la precedenza.', ...rules.map((m) => `- ${m.content}`));
   if (rows.length) out.push('Cosa sai del titolare (preferenze, abitudini, contatti): usalo sempre senza ripeterlo ogni volta.', ...rows.map((m) => `- [${m.kind}] ${m.content}`));
   if (tips.length) out.push('Consigli che hai preparato per il titolare: proponine uno quando è il momento giusto, in una frase.', ...tips.map((m) => `- ${m.content}`));
   return out.join('\n');
@@ -94,9 +96,10 @@ export async function learnFromConversation(db: DB, userId: number, transcript: 
         content: [
           `Sei ${s.profile.assistantName}, segretaria personale. Analizzi una conversazione con il tuo titolare per conoscerlo meglio.`,
           'Estrai solo fatti stabili e utili in futuro: preferenze (orari, modi di comunicare, gusti), abitudini e routine, usi e costumi, persone importanti e il loro ruolo.',
+          'Se il titolare ti ha corretta (orario capito male, dato inventato, modo di fare sbagliato), salva la regola generale per non ripetere l’errore, tipo "regola". Esempio: "Quando il titolare dice «alle 9» per una cena intende le 21".',
           'Non salvare richieste una tantum, dati sensibili (salute, password, dati bancari) né cose già note.',
           s.automations.proactiveTips ? 'Aggiungi al massimo 2 consigli concreti e utili che puoi proporre di tua iniziativa (organizzazione, promemoria, tempi).' : 'Non proporre consigli.',
-          'Rispondi solo con JSON: {"memorie":[{"tipo":"preferenza|abitudine|contatto|nota","testo":"..."}],"consigli":[{"testo":"..."}]}. Testi brevi in italiano, in terza persona ("Il titolare...").',
+          'Rispondi solo con JSON: {"memorie":[{"tipo":"regola|preferenza|abitudine|contatto|nota","testo":"..."}],"consigli":[{"testo":"..."}]}. Testi brevi in italiano, in terza persona ("Il titolare...").',
           known.length ? `Già noto:\n${known.map((k) => `- ${k}`).join('\n')}` : '',
         ]
           .filter(Boolean)

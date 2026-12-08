@@ -7,6 +7,7 @@ import { activatePlan, applyPack, applyTopup } from '../services/billing.js';
 import { handleIncomingCall } from '../services/phone.js';
 import { openaiFor } from '../services/openai.js';
 import { allUserSettings, getSettings } from '../services/settings.js';
+import { knownCallerNote } from '../services/agenda.js';
 import { handleCallback } from '../services/google.js';
 import { runTextAgent } from '../services/textAgent.js';
 import { sendWhatsapp } from '../services/whatsapp.js';
@@ -123,7 +124,7 @@ export const webhookRoutes =
         )
           .reverse()
           .map((m) => ({ role: m.direction === 'in' ? ('user' as const) : ('assistant' as const), content: m.body }));
-        const reply = await runTextAgent(db, userId, 'whatsapp', history, `Stai scrivendo al numero ${from}.`);
+        const reply = await runTextAgent(db, userId, 'whatsapp', history, `Stai scrivendo al numero ${from}. ${await knownCallerNote(db, userId, from, (await getSettings(db, userId)).profile.timezone)}`);
         if (!reply) return;
         await sendWhatsapp(await getSettings(db, userId), from, reply);
         await db.insert('messages', withDefaults('messages', { user_id: userId, channel: 'whatsapp', direction: 'out', counterpart: from, body: reply }));

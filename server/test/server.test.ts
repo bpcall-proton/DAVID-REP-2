@@ -20,7 +20,7 @@ const { buildApp } = await import('../src/buildApp.js');
 const { activatePlan, applyPack, applyTopup, consumeMinutes, consumeCredits, getSubscription, savePricing, setUserPrice, usageFromResponse, usageCostCents, userEconomics, warnLowBalance, DEFAULT_PRICING } =
   await import('../src/services/billing.js');
 const { saveSettings, getSettings, getPublicSettings, MASK } = await import('../src/services/settings.js');
-const { freeSlots, createAppointment, zonedToUtc } = await import('../src/services/agenda.js');
+const { freeSlots, createAppointment, zonedToUtc, checkAvailability, knownCallerNote } = await import('../src/services/agenda.js');
 const { toolsFor, buildInstructions, buildLiveInstructions, liveToolsFor, realtimeAudioInput } = await import('../src/services/assistant.js');
 const { sipNumber } = await import('../src/services/phone.js');
 const { openaiKeyFor } = await import('../src/services/openai.js');
@@ -469,6 +469,38 @@ describe('Sofia: nome e memoria', () => {
     const k = await ownerKnowledge(db, u);
     expect(k).toContain('[preferenza] Il titolare preferisce gli appuntamenti al mattino');
     expect(k).toContain('Bloccare la pausa pranzo');
+  });
+
+  it('le correzioni del titolare diventano regole in testa alla memoria', async () => {
+    const u = await newUser('regole@a.it');
+    expect(parseLearned('{"memorie":[{"tipo":"regola","testo":"Quando il titolare dice alle 9 per una cena intende le 21"}]}')).toEqual([
+      { kind: 'regola', content: 'Quando il titolare dice alle 9 per una cena intende le 21' },
+    ]);
+    await addMemory(db, u, 'Il titolare beve il caffè amaro', 'preferenza');
+    await addMemory(db, u, 'Quando il titolare dice alle 9 per una cena intende le 21', 'regola');
+    const k = await ownerKnowledge(db, u);
+    expect(k.indexOf('alle 9 per una cena')).toBeLessThan(k.indexOf('caffè amaro'));
+    expect(k).toContain('hanno la precedenza');
+    const s = await getSettings(db, u);
+    expect(buildInstructions('web', s)).toContain('kind "regola"');
+    expect(buildLiveInstructions(s)).toContain('check_availability');
+  });
+
+  it('verifica davvero la disponibilità e riconosce chi ha già prenotato', async () => {
+    const u = await newUser('disponibile@a.it');
+    const tz = 'Europe/Rome';
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date(Date.now() + 2 * 86400000));
+    const ten = zonedToUtc(day, '10:00', tz).toISOString();
+    await createAppointment(db, u, { title: 'Visita', starts_at: ten, duration_minutes: 60, contact_name: 'Mario Rossi', contact_phone: '+39 333 111 2233' });
+    const busy = await checkAvailability(db, u, zonedToUtc(day, '10:30', tz).toISOString(), 30, '09:00', '19:00', tz);
+    expect(busy).toMatchObject({ libero: false, fuori_orario: false, occupato_da: [{ titolo: 'Visita' }] });
+    expect(busy.alternative.length).toBeGreaterThan(0);
+    const evening = await checkAvailability(db, u, zonedToUtc(day, '21:00', tz).toISOString(), 30, '09:00', '19:00', tz);
+    expect(evening).toMatchObject({ libero: true, fuori_orario: true, occupato_da: [] });
+    expect(await knownCallerNote(db, u, '00393331112233', tz)).toContain('Mario Rossi');
+    expect(await knownCallerNote(db, u, '+393339998877', tz)).toBe('');
+    const s = await getSettings(db, u);
+    expect(buildInstructions('telefono', s)).toContain('recapito telefonico per eventuali variazioni');
   });
 });
 
