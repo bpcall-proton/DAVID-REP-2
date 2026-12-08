@@ -163,6 +163,9 @@ export function buildInstructions(channel: Channel, s: UserSettings, extra = '')
     'Parla in modo naturale e breve: frasi corte, niente elenchi lunghi a voce.',
     'Prima di usare uno strumento che richiede tempo, di’ una breve frase di attesa (es. "un attimo che controllo").',
     'Non inventare dati: per agenda, messaggi e notizie usa gli strumenti.',
+    'Date e orari a voce: dilli sempre a parole come una persona, mai in cifre ISO, mai in inglese e mai con l’anno se è quello in corso. Esempio: «giovedì 9 dicembre alle 21», non «2026-12-09T21:00». Usa il campo «quando» dei risultati.',
+    'Orari ambigui: «alle 9», «alle 8 e mezza» senza mattina o sera. Se il contesto lo chiarisce (cena, ristorante, aperitivo = sera; colazione = mattina) deduci l’orario, altrimenti chiedi «mattina o sera?». Nel riepilogo usa sempre l’orario sulle 24 ore (le 21).',
+    'Prima di prenotare o fissare qualcosa per il titolare, fai un riepilogo naturale e chiedi conferma. Esempio: «Mi confermi il riepilogo? Tavolo per 4 persone, giovedì 9 dicembre alle 21.»',
   ];
   if (channel === 'web') {
     common.push(
