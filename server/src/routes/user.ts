@@ -91,8 +91,8 @@ export const userRoutes =
     app.get('/settings', async (req) => getPublicSettings(db, uid(req)));
     app.put('/settings', async (req) => {
       const patch = (req.body ?? {}) as { integrations?: Record<string, unknown> };
-      // Campi gestiti solo dal server (collegamento Google, ultime sincronizzazioni)
-      for (const k of ['googleEmail', 'googleRefreshToken', 'googleLastSync', 'mailLastSync', 'driveEmail', 'driveRefreshToken', 'driveFolderId', 'driveLastBackup']) delete patch.integrations?.[k];
+      // Campi gestiti solo dal server o dall'admin (chiave OpenAI assegnata, collegamento Google, ultime sincronizzazioni)
+      for (const k of ['adminOpenaiKey', 'googleEmail', 'googleRefreshToken', 'googleLastSync', 'mailLastSync', 'driveEmail', 'driveRefreshToken', 'driveFolderId', 'driveLastBackup']) delete patch.integrations?.[k];
       const saved = await saveSettings(db, uid(req), patch);
       const phone = saved.integrations.sipNumber || saved.integrations.twilioFromNumber;
       if (phone) await db.update('users', uid(req), { phone_number: phone });

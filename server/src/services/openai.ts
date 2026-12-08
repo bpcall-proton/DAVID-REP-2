@@ -2,8 +2,12 @@ import OpenAI from 'openai';
 import { config } from '../config.js';
 import type { UserSettings } from './settings.js';
 
+/** Chiave assegnata dall'admin, poi quella personale del cliente, poi quella della piattaforma. */
+export const openaiKeyFor = (settings?: UserSettings) =>
+  settings?.integrations.adminOpenaiKey || settings?.integrations.openaiApiKey || config.openaiKey;
+
 export function openaiFor(settings?: UserSettings) {
-  const apiKey = settings?.integrations.openaiApiKey || config.openaiKey;
+  const apiKey = openaiKeyFor(settings);
   if (!apiKey) throw new Error('Chiave OpenAI non configurata (OPENAI_API_KEY sul server o Impostazioni → Integrazioni).');
   return new OpenAI({ apiKey, webhookSecret: config.openaiWebhookSecret || null });
 }

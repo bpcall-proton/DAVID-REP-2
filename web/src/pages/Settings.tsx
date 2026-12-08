@@ -167,13 +167,16 @@ export default function Settings() {
     <div className="page">
       <h1>Impostazioni</h1>
       <form onSubmit={save} className="settings">
-        {GROUPS.map((g) => (
-          <section key={g.title} className="card">
-            <h2>{g.title}</h2>
-            {g.hint && <p className="muted">{g.hint}</p>}
-            <div className="form-grid">{g.fields.map(input)}</div>
-          </section>
-        ))}
+        {GROUPS.map((g) => {
+          const managed = g.title === 'OpenAI (GPT Live)' && Boolean(s.integrations.adminOpenaiKey);
+          return (
+            <section key={g.title} className="card">
+              <h2>{g.title}</h2>
+              {managed ? <p className="muted">La chiave OpenAI è assegnata dall'amministratore: non devi inserirne una.</p> : g.hint && <p className="muted">{g.hint}</p>}
+              {!managed && <div className="form-grid">{g.fields.map(input)}</div>}
+            </section>
+          );
+        })}
         <div className="savebar">
           {msg && <span>{msg}</span>}
           <button className="btn">Salva</button>

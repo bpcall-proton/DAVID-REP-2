@@ -5,7 +5,7 @@ import { config } from '../config.js';
 import { buildInstructions, toolsFor } from './assistant.js';
 import { canUseVoice, consumeMinutes, getSubscription } from './billing.js';
 import { sendMail } from './mailer.js';
-import { openaiFor, voiceFor } from './openai.js';
+import { openaiFor, openaiKeyFor, voiceFor } from './openai.js';
 import { activeUsers, allUserSettings, getSettings } from './settings.js';
 import { runTool } from './tools.js';
 import { normalizePhone } from './whatsapp.js';
@@ -75,7 +75,7 @@ export async function handleIncomingCall(db: DB, data: { call_id: string; sip_he
 
 async function attachSideband(db: DB, userId: number, callId: string, rowId: number) {
   const s = await getSettings(db, userId);
-  const apiKey = s.integrations.openaiApiKey || config.openaiKey;
+  const apiKey = openaiKeyFor(s);
   const client = openaiFor(s);
   const started = Date.now();
   const transcript: string[] = [];

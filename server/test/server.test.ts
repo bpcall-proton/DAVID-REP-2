@@ -21,6 +21,7 @@ const { saveSettings, getSettings, getPublicSettings, MASK } = await import('../
 const { freeSlots, createAppointment, zonedToUtc } = await import('../src/services/agenda.js');
 const { toolsFor, buildInstructions } = await import('../src/services/assistant.js');
 const { sipNumber } = await import('../src/services/phone.js');
+const { openaiKeyFor } = await import('../src/services/openai.js');
 const { isDuplicate, parseLearned, addMemory, ownerKnowledge } = await import('../src/services/memory.js');
 
 type Store = Awaited<ReturnType<typeof import('../src/store/index.js').createStore>>;
@@ -138,6 +139,20 @@ describe('API', () => {
     expect(stats.revenueMonthCents).toBeGreaterThanOrEqual(1900);
     const users = (await app.inject({ url: '/api/admin/users?q=cliente', headers: admin })).json();
     const id = users[0].id;
+    const keyUrl = `/api/admin/users/${id}/openai-key`;
+    expect((await app.inject({ method: 'PUT', url: keyUrl, headers: h, payload: { key: 'sk-x' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'PUT', url: keyUrl, headers: admin, payload: { key: 'sbagliata' } })).statusCode).toBe(400);
+    const adminKey = 'sk-proj-admin-assegnata-1234567890abcd';
+    expect((await app.inject({ method: 'PUT', url: keyUrl, headers: admin, payload: { key: adminKey } })).json().admin).toBe('sk-…abcd');
+    expect((await app.inject({ url: `/api/admin/users/${id}`, headers: admin })).json().openaiKey.admin).toBe('sk-…abcd');
+    // il cliente non vede la chiave e non la può cambiare; ha la precedenza sulla sua chiave personale
+    await app.inject({ method: 'PUT', url: '/api/settings', headers: h, payload: { integrations: { adminOpenaiKey: 'sk-cliente-che-prova-a-cambiarla-0000', openaiApiKey: 'sk-personale-del-cliente-000000000000' } } });
+    const pub = (await app.inject({ url: '/api/settings', headers: h })).json();
+    expect(pub.integrations.adminOpenaiKey).toBe(MASK);
+    expect(JSON.stringify(pub)).not.toContain(adminKey);
+    expect(openaiKeyFor(await getSettings(db, id))).toBe(adminKey);
+    await app.inject({ method: 'PUT', url: keyUrl, headers: admin, payload: { key: '' } });
+    expect(openaiKeyFor(await getSettings(db, id))).toBe('sk-personale-del-cliente-000000000000');
     expect((await app.inject({ method: 'POST', url: `/api/admin/users/${id}/status`, headers: admin, payload: { status: 'blocked' } })).statusCode).toBe(200);
     expect((await app.inject({ url: '/api/me', headers: h })).statusCode).toBe(403);
     expect((await app.inject({ method: 'DELETE', url: `/api/admin/users/${id}`, headers: admin })).statusCode).toBe(200);

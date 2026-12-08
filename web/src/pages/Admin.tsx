@@ -128,6 +128,7 @@ function UserCard() {
   const nav = useNavigate();
   const [d, setD] = useState<any>(null);
   const [credit, setCredit] = useState({ minutes: 0, credits: 0, note: '' });
+  const [openaiKey, setOpenaiKey] = useState('');
   const [msg, setMsg] = useState('');
   const load = useCallback(() => api(`/admin/users/${id}`).then(setD), [id]);
   useEffect(() => void load(), [load]);
@@ -191,6 +192,39 @@ function UserCard() {
           <span className="tag">appuntamenti: {d.appointments}</span>
         </div>
       </div>
+      <form
+        className="card form-grid"
+        onSubmit={(ev) => {
+          ev.preventDefault();
+          void act(() => api(`/admin/users/${id}/openai-key`, { method: 'PUT', body: { key: openaiKey } }).then(() => setOpenaiKey('')), 'Chiave OpenAI salvata.');
+        }}
+      >
+        <h2>Chiave OpenAI dell'utente</h2>
+        <p className="muted">
+          {d.openaiKey.admin
+            ? `Assegnata da te: ${d.openaiKey.admin}. Ha la precedenza sulla chiave personale e l'utente non la può vedere né cambiare.`
+            : d.openaiKey.own
+              ? 'Nessuna chiave assegnata: usa la sua chiave personale.'
+              : d.openaiKey.platform
+                ? 'Nessuna chiave assegnata: usa la chiave della piattaforma.'
+                : 'Nessuna chiave: Sofia non può parlare finché non ne assegni una.'}{' '}
+          Crea su OpenAI una chiave (meglio un progetto) solo per questo utente: in OpenAI → Usage vedi i suoi costi e puoi mettere un limite di spesa.
+        </p>
+        <label>
+          Nuova chiave
+          <input type="password" autoComplete="off" placeholder="sk-…" value={openaiKey} onChange={(e2) => setOpenaiKey(e2.target.value)} />
+        </label>
+        <div className="row">
+          <button className="btn" disabled={!openaiKey.trim()}>
+            Salva chiave
+          </button>
+          {d.openaiKey.admin && (
+            <button type="button" className="btn-ghost" onClick={() => act(() => api(`/admin/users/${id}/openai-key`, { method: 'PUT', body: { key: '' } }), 'Chiave OpenAI rimossa.')}>
+              Rimuovi
+            </button>
+          )}
+        </div>
+      </form>
       <form
         className="card form-grid"
         onSubmit={(ev) => {

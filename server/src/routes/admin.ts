@@ -2,7 +2,10 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { count, deleteUser, find, sqlTime, withDefaults, type DB } from '../store/index.js';
 import { adminCredit, economicsOf, getSubscription, userEconomics } from '../services/billing.js';
-import { getSettings } from '../services/settings.js';
+import { getSettings, saveSettings } from '../services/settings.js';
+import { config } from '../config.js';
+
+const keyHint = (k: string) => (k ? `sk-…${k.slice(-4)}` : null);
 
 type Guard = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 
@@ -101,6 +104,7 @@ export const adminRoutes =
           customLlm: Boolean(s.engine.customLlmBaseUrl),
           engineMode: s.engine.mode,
         },
+        openaiKey: { admin: keyHint(s.integrations.adminOpenaiKey), own: Boolean(s.integrations.openaiApiKey), platform: Boolean(config.openaiKey) },
         transactions: await find(db, 'transactions', { where: { user_id: id }, order: [['id', 'desc']], limit: 200 }),
         calls: (await find(db, 'calls', { where: { user_id: id }, order: [['id', 'desc']], limit: 50 })).map(({ id, direction, caller, callee, started_at, seconds, summary }) => ({
           id,
@@ -130,6 +134,16 @@ export const adminRoutes =
       await deleteUser(db, id);
       await audit(req, 'cancella', String(id));
       return { ok: true };
+    });
+
+    app.put('/users/:id/openai-key', async (req, reply) => {
+      const id = Number((req.params as { id: string }).id);
+      if (!(await db.get('users', id))) return reply.code(404).send({ error: 'Utente non trovato' });
+      const { key } = z.object({ key: z.string().trim().max(300) }).parse(req.body);
+      if (key && !/^sk-[\w-]{20,}$/.test(key)) return reply.code(400).send({ error: 'Chiave OpenAI non valida: deve iniziare con sk-' });
+      await saveSettings(db, id, { integrations: { adminOpenaiKey: key } });
+      await audit(req, key ? `chiave OpenAI assegnata ${keyHint(key)}` : 'chiave OpenAI rimossa', String(id));
+      return { admin: keyHint(key) };
     });
 
     app.post('/users/:id/credit', async (req) => {
