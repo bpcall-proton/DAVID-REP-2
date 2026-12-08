@@ -55,7 +55,10 @@ export async function importUserData(db: DB, userId: number, data: Backup) {
       counts[t]++;
     }
   }
-  if (data.settings) await saveSettings(db, userId, data.settings);
+  if (plain(data.settings)) {
+    const { profile, engine, automations } = data.settings;
+    await saveSettings(db, userId, { profile, engine, automations });
+  }
   return counts;
 }
 

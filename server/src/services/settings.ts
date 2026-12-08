@@ -31,6 +31,8 @@ export interface UserSettings {
     codexModel: string;
   };
   integrations: {
+    /** Chiave OpenAI assegnata dall'admin: ha la precedenza e il cliente non può cambiarla. */
+    adminOpenaiKey: string;
     openaiApiKey: string;
     smtpHost: string;
     smtpPort: number;
@@ -73,6 +75,7 @@ export interface UserSettings {
 
 export const SECRET_FIELDS = [
   'engine.customLlmApiKey',
+  'integrations.adminOpenaiKey',
   'integrations.openaiApiKey',
   'integrations.smtpPass',
   'integrations.imapPass',
@@ -112,6 +115,7 @@ export const defaultSettings = (): UserSettings => ({
     codexModel: '',
   },
   integrations: {
+    adminOpenaiKey: '',
     openaiApiKey: '',
     smtpHost: '',
     smtpPort: 587,
