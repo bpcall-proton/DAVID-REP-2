@@ -159,17 +159,29 @@ describe('fatturazione', () => {
     expect(await warnLowBalance(db, u, 3, 0, p)).toBe('empty');
   });
 
+  it('porta al listino nuovo i piani non modificati, lascia quelli cambiati dall’admin', async () => {
+    await db.update('plans', 'start', { minutes: 60, description: 'Assistente personale, 60 minuti voce/telefono' });
+    await db.update('plans', 'business', { minutes: 999 });
+    await db.update('plans', 'pro', { minutes: 300, ai_credits: 4000, description: 'Segretaria telefonica + WhatsApp, 300 minuti' });
+    await initStore(db);
+    expect(await db.get('plans', 'start')).toMatchObject({ minutes: 150, description: 'Assistente personale, 150 minuti voce/telefono' });
+    expect((await db.get('plans', 'business'))!.minutes).toBe(999);
+    expect((await db.get('plans', 'pro'))!.minutes).toBe(300);
+    await db.update('plans', 'business', { minutes: 1300 });
+    await db.update('plans', 'pro', { minutes: 450, ai_credits: 3000, description: 'Segretaria telefonica + WhatsApp, 450 minuti' });
+  });
+
   it('attiva un piano una sola volta per lo stesso pagamento e scala i minuti', async () => {
     const u = await newUser('a@a.it');
     expect(await activatePlan(db, u, 'pro', 'cs_1')).toBe(true);
     expect(await activatePlan(db, u, 'pro', 'cs_1')).toBe(false);
-    expect((await getSubscription(db, u)).minutes_left).toBe(300);
+    expect((await getSubscription(db, u)).minutes_left).toBe(450);
     // 20 € a 0,10 €/min = 200 minuti, una sola volta per lo stesso pagamento
     expect(await applyTopup(db, u, 2000, 10, 'cs_2')).toBe(true);
     expect(await applyTopup(db, u, 2000, 10, 'cs_2')).toBe(false);
-    expect((await getSubscription(db, u)).minutes_left).toBe(500);
-    // 90 secondi = 1,5 minuti: 500 - 1,5 = 498,5
-    expect((await consumeMinutes(db, u, 90, 'telefono')).minutes_left).toBe(498.5);
+    expect((await getSubscription(db, u)).minutes_left).toBe(650);
+    // 90 secondi = 1,5 minuti: 650 - 1,5 = 648,5
+    expect((await consumeMinutes(db, u, 90, 'telefono')).minutes_left).toBe(648.5);
     await applyPack(db, u, 'ai1000', 'cs_3');
     expect(await consumeCredits(db, u, 10, 'test')).toBe(true);
     expect((await getSubscription(db, u)).credits_left).toBe(3990);
@@ -234,8 +246,8 @@ describe('API', () => {
     const bad = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: 'non-una-email', name: 'X', password: 'password-lunga' } });
     expect(bad.statusCode).toBe(400);
     expect(bad.json().error).toContain('email');
-    // 10 minuti di prova + 60 del piano Start = 70
-    expect((await app.inject({ url: '/api/service', headers: h })).json().subscription.minutes_left).toBe(70);
+    // 10 minuti di prova + 150 del piano Start = 160
+    expect((await app.inject({ url: '/api/service', headers: h })).json().subscription.minutes_left).toBe(160);
     expect((await app.inject({ url: '/api/admin/stats', headers: h })).statusCode).toBe(403);
 
     const admin = { authorization: `Bearer ${await login('admin@test.it', 'admin-password')}` };
@@ -247,7 +259,7 @@ describe('API', () => {
     expect((await app.inject({ url: '/api/service', headers: h })).json().topup.saleCentsPerMinute).toBe(8);
     await app.inject({ method: 'PUT', url: `/api/admin/users/${cliente}/price`, headers: admin, payload: { saleCentsPerMinute: 5 } });
     expect((await app.inject({ method: 'POST', url: '/api/service/checkout', headers: h, payload: { type: 'topup', amountCents: 1000 } })).json().ok).toBe(true);
-    expect((await app.inject({ url: '/api/service', headers: h })).json().subscription.minutes_left).toBe(270);
+    expect((await app.inject({ url: '/api/service', headers: h })).json().subscription.minutes_left).toBe(360);
     await app.inject({ method: 'PUT', url: `/api/admin/users/${cliente}/price`, headers: admin, payload: { saleCentsPerMinute: null } });
     expect((await app.inject({ url: `/api/admin/users/${cliente}`, headers: admin })).json().price).toEqual({ own: null, general: 8 });
     await savePricing(db, DEFAULT_PRICING);
