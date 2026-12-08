@@ -116,6 +116,8 @@ describe('voce GPT-Live', () => {
     expect(realtimeBody).toContain('semantic_vad');
     expect(realtimeBody).toContain('"eagerness":"low"');
     expect(realtimeBody).toContain('far_field');
+    expect(realtimeBody).toContain('gpt-realtime-2.1');
+    expect(realtimeBody).toContain('gpt-4o-mini-transcribe');
   });
 
   it('NOVA disattiva le risposte automatiche e conserva il modello di NOVA 5.4', async () => {
