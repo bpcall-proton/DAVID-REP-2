@@ -51,7 +51,7 @@ export async function runTool(db: DB, userId: number, name: string, args: Args, 
       const { force: _f, ...patch } = args;
       const r = await updateAppointment(db, userId, Number(args.id), patch);
       if (r.ok) await afterChange(db, userId, r.appointment.id);
-      return r;
+      return r.ok ? { ...r, appointment: withLocal(r.appointment) } : r;
     }
     case 'cancel_appointment': {
       const { googleEventId, ...r } = await cancelAppointment(db, userId, Number(args.id));
