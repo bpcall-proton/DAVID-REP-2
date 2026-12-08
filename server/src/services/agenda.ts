@@ -14,6 +14,8 @@ export interface Appointment {
   location: string | null;
   all_day: number;
   color: string | null;
+  /** Canale del promemoria scelto dal cliente; null = impostazioni generali. */
+  reminder_channel: 'email' | 'whatsapp' | null;
   google_event_id: string | null;
   updated_at: string | null;
 }
@@ -30,6 +32,7 @@ export interface AppointmentInput {
   location?: string;
   all_day?: boolean;
   color?: string;
+  reminder_channel?: 'email' | 'whatsapp' | '';
   source?: string;
   /** Salva anche se l'orario si sovrappone ad altri appuntamenti. */
   force?: boolean;
@@ -115,6 +118,7 @@ export async function createAppointment(db: DB, userId: number, a: AppointmentIn
       location: a.location || null,
       all_day: a.all_day ? 1 : 0,
       color: a.color || null,
+      reminder_channel: a.reminder_channel || null,
       updated_at: new Date().toISOString(),
     }),
   );
@@ -148,6 +152,7 @@ export async function updateAppointment(db: DB, userId: number, id: number, patc
     contact_phone: pick('contact_phone'),
     all_day: allDay ? 1 : 0,
     color: pick('color'),
+    reminder_channel: pick('reminder_channel') as Appointment['reminder_channel'],
     updated_at: new Date().toISOString(),
     ...(moved ? { reminded_24h: 0, reminded_1h: 0 } : {}),
   });

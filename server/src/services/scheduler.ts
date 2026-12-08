@@ -14,8 +14,31 @@ async function remind(db: DB, a: Appointment, label: string) {
   const when = formatLocal(a.starts_at, s.profile.timezone);
   const owner = s.profile.ownerName || 'lo studio';
   const text = `Gentile ${a.contact_name ?? 'cliente'}, le ricordiamo l’appuntamento "${a.title}" con ${owner} ${when}. Per spostarlo risponda a questo messaggio o ci chiami.`;
-  if (s.automations.reminderEmail && a.contact_email && mailerConfigured(s)) await sendMail(s, a.contact_email, `Promemoria appuntamento (${label})`, text);
-  if (s.automations.reminderWhatsapp && a.contact_phone && whatsappConfigured(s)) await sendWhatsapp(s, a.contact_phone, text);
+  const email = a.reminder_channel ? a.reminder_channel === 'email' : s.automations.reminderEmail;
+  const whatsapp = a.reminder_channel ? a.reminder_channel === 'whatsapp' : s.automations.reminderWhatsapp;
+  if (email && a.contact_email && mailerConfigured(s)) await sendMail(s, a.contact_email, `Promemoria appuntamento (${label})`, text);
+  if (whatsapp && a.contact_phone && whatsappConfigured(s)) await sendWhatsapp(s, a.contact_phone, text);
+}
+
+/** Conferma subito la prenotazione sul canale scelto dal cliente. */
+export async function confirmBooking(db: DB, a: Appointment) {
+  if (!a.reminder_channel) return undefined;
+  const s = await getSettings(db, a.user_id);
+  const when = formatLocal(a.starts_at, s.profile.timezone);
+  const owner = s.profile.ownerName || 'lo studio';
+  const text = `Gentile ${a.contact_name ?? 'cliente'}, confermiamo l’appuntamento "${a.title}" con ${owner} ${when}. Le invieremo un promemoria prima dell’appuntamento. Per spostarlo risponda a questo messaggio o ci chiami.`;
+  try {
+    if (a.reminder_channel === 'email') {
+      if (!a.contact_email) return { inviata: false, errore: 'Manca l’email del cliente' };
+      await sendMail(s, a.contact_email, 'Conferma appuntamento', text);
+    } else {
+      if (!a.contact_phone) return { inviata: false, errore: 'Manca il numero WhatsApp del cliente' };
+      await sendWhatsapp(s, a.contact_phone, text);
+    }
+    return { inviata: true, canale: a.reminder_channel };
+  } catch (e) {
+    return { inviata: false, errore: (e as Error).message };
+  }
 }
 
 export async function tickReminders(db: DB, now = new Date()) {

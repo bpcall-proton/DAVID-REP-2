@@ -40,7 +40,8 @@ const ALL_TOOLS: Array<ToolDef & { channels: Channel[]; pro?: boolean }> = [
         duration_minutes: num('Durata in minuti (default 30)'),
         contact_name: str('Nome del cliente'),
         contact_email: str('Email del cliente per il promemoria'),
-        contact_phone: str('Telefono del cliente'),
+        contact_phone: str('Telefono del cliente (numero WhatsApp se il promemoria è via WhatsApp)'),
+        reminder_channel: { type: 'string', enum: ['email', 'whatsapp'], description: 'Dove il cliente vuole conferma e promemoria' },
         notes: str('Note'),
       },
       ['title', 'starts_at'],
@@ -51,7 +52,7 @@ const ALL_TOOLS: Array<ToolDef & { channels: Channel[]; pro?: boolean }> = [
     type: 'function',
     name: 'update_appointment',
     description: 'Sposta o modifica un appuntamento esistente.',
-    parameters: obj({ id: num('ID appuntamento'), starts_at: str('Nuovo inizio ISO 8601'), duration_minutes: num('Nuova durata'), title: str('Nuovo titolo'), notes: str('Note') }, ['id']),
+    parameters: obj({ id: num('ID appuntamento'), starts_at: str('Nuovo inizio ISO 8601'), duration_minutes: num('Nuova durata'), title: str('Nuovo titolo'), notes: str('Note'), contact_email: str('Email del cliente'), contact_phone: str('Telefono WhatsApp del cliente'), reminder_channel: { type: 'string', enum: ['email', 'whatsapp'], description: 'Dove il cliente vuole il promemoria' } }, ['id']),
     channels: ['web', 'telefono', 'whatsapp'],
   },
   {
@@ -184,7 +185,8 @@ export function buildInstructions(channel: Channel, s: UserSettings, extra = '')
     common.push(
       `Sei la segretaria telefonica di ${owner}. All’inizio della chiamata di’: "${p.phoneGreeting}" e specifica che sei un assistente virtuale.`,
       'Obiettivi: capire chi chiama e perché, prendere messaggi, fissare/spostare/cancellare appuntamenti, rispondere a domande semplici.',
-      'Per fissare un appuntamento chiedi nome, motivo e un recapito; proponi due orari liberi; ripeti data e ora prima di confermare.',
+      'Per fissare un appuntamento chiedi nome e motivo; proponi due orari liberi; ripeti data e ora prima di confermare.',
+      'Per ogni prenotazione invii conferma e promemoria: chiedi se il cliente li preferisce su WhatsApp o per email. WhatsApp: chiedi il numero, ripetilo a gruppi di cifre e fattelo confermare. Email: fattela dettare, ripetila lettera per lettera nelle parti incerte e fattela confermare. Poi passa reminder_channel e il recapito a create_appointment e di’ al cliente che gli arriverà la conferma.',
       'Non dare mai informazioni personali del titolare o di altri clienti.',
       p.vipContacts.length ? `Contatti VIP da passare subito al titolare: ${p.vipContacts.join(', ')}.` : '',
       'Quando la conversazione è finita, saluta e usa end_call.',

@@ -1,5 +1,6 @@
 import { find, withDefaults, type DB } from '../store/index.js';
 import { config } from '../config.js';
+import { confirmBooking } from './scheduler.js';
 import { cancelAppointment, createAppointment, formatLocal, freeSlots, listAppointments, updateAppointment } from './agenda.js';
 import { CREDIT_COST, consumeCredits } from './billing.js';
 import { sendAndStore } from './mailbox.js';
@@ -44,8 +45,9 @@ export async function runTool(db: DB, userId: number, name: string, args: Args, 
         .map((iso) => ({ starts_at: iso, quando: formatLocal(iso, tz) }));
     case 'create_appointment': {
       const r = await createAppointment(db, userId, { ...args, source: channel } as any);
-      if (r.ok) await afterChange(db, userId, r.appointment.id);
-      return r.ok ? { ok: true, appuntamento: withLocal(r.appointment) } : { ...r, conflicts: r.conflicts.map(withLocal) };
+      if (!r.ok) return { ...r, conflicts: r.conflicts.map(withLocal) };
+      await afterChange(db, userId, r.appointment.id);
+      return { ok: true, appuntamento: withLocal(r.appointment), conferma: await confirmBooking(db, r.appointment) };
     }
     case 'update_appointment': {
       const { force: _f, ...patch } = args;
