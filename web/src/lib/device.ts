@@ -38,7 +38,9 @@ export async function openOnDevice(a: DeviceAction) {
   try {
     if (isNative) await AppLauncher.openUrl({ url });
     else if (url.startsWith('http')) {
-      if (!window.open(url, '_blank', 'noopener')) return { error: 'Il browser ha bloccato la nuova finestra: il titolare deve consentire i popup.' };
+      const w = window.open(url, '_blank');
+      if (w) w.opener = null;
+      else return { error: 'Il browser ha bloccato la nuova finestra: il titolare deve consentire i popup.' };
     } else {
       // tel:, sms:, mailto: aprono l'app senza lasciare la pagina (la conversazione resta attiva).
       const link = document.createElement('a');
