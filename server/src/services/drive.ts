@@ -11,7 +11,7 @@ export const KEEP_BACKUPS = 14;
 const DAY = 86400000;
 
 /** Dati personali del cliente salvati nel backup (la posta si risincronizza da IMAP, gli account restano sul server). */
-const TABLES = ['appointments', 'memories', 'calls', 'messages', 'tasks'] as const;
+const TABLES = ['appointments', 'contacts', 'memories', 'calls', 'messages', 'tasks'] as const;
 
 export interface BackupFile {
   id: string;

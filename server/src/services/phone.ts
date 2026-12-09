@@ -9,6 +9,7 @@ import { openaiFor, openaiKeyFor, voiceFor } from './openai.js';
 import { activeUsers, allUserSettings, getSettings, type UserSettings } from './settings.js';
 import { knownCallerNote } from './agenda.js';
 import { runTool } from './tools.js';
+import { saveContact } from './contacts.js';
 import { normalizePhone } from './whatsapp.js';
 import { summarize } from './textAgent.js';
 
@@ -74,11 +75,13 @@ export async function handleIncomingCall(db: DB, data: { call_id: string; sip_he
     'calls',
     withDefaults('calls', { user_id: userId, call_id: data.call_id, direction: outbound ? 'out' : 'in', caller: outbound ? to : from, callee: outbound ? outbound.phone : to }),
   );
-  await attachSideband(db, userId, data.call_id, rowId);
+  const other = outbound ? outbound.phone : from;
+  if (other) await saveContact(db, userId, { phone: other }, { mode: 'auto', source: 'telefono', touch: true }).catch(() => undefined);
+  await attachSideband(db, userId, data.call_id, rowId, other || undefined);
   return { accepted: true, userId };
 }
 
-async function attachSideband(db: DB, userId: number, callId: string, rowId: number) {
+async function attachSideband(db: DB, userId: number, callId: string, rowId: number, counterpart?: string) {
   const s = await getSettings(db, userId);
   const apiKey = sipKey(s);
   const client = sipClient(s);
@@ -123,7 +126,7 @@ async function attachSideband(db: DB, userId: number, callId: string, rowId: num
       setTimeout(() => client.realtime.calls.hangup(callId).catch(() => undefined), 2500);
       output = { ok: true };
     } else {
-      output = await runTool(db, userId, ev.name, args, 'telefono').catch((e) => ({ error: String(e) }));
+      output = await runTool(db, userId, ev.name, args, 'telefono', counterpart).catch((e) => ({ error: String(e) }));
     }
     send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: ev.call_id, output: JSON.stringify(output) } });
     send({ type: 'response.create' });

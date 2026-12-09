@@ -11,6 +11,7 @@ import { afterChange, afterDelete } from './google.js';
 import { startOutboundCall } from './phone.js';
 import type { Channel } from './assistant.js';
 import { MEMORY_KINDS, addMemory } from './memory.js';
+import { contactForAi, saveContact, searchContacts } from './contacts.js';
 
 type Args = Record<string, any>;
 
@@ -25,9 +26,10 @@ export async function webSearch(db: DB, userId: number, query: string) {
   return r.output_text;
 }
 
-export async function runTool(db: DB, userId: number, name: string, args: Args, channel: Channel): Promise<unknown> {
+/** `counterpart`: numero di chi sta chiamando o scrivendo (telefono e WhatsApp). */
+export async function runTool(db: DB, userId: number, name: string, args: Args, channel: Channel, counterpart?: string): Promise<unknown> {
   const cost = name === 'web_search' ? CREDIT_COST.web_search : name === 'delegate_task' ? CREDIT_COST.task : CREDIT_COST.tool;
-  const free = ['open_panel', 'end_call', 'transfer_call'].includes(name);
+  const free = ['open_panel', 'end_call', 'transfer_call', 'find_contact', 'save_contact'].includes(name);
   const [s, paid] = await Promise.all([getSettings(db, userId), free || consumeCredits(db, userId, cost, `Strumento ${name}`)]);
   const tz = s.profile.timezone;
   if (!paid) {
@@ -115,6 +117,18 @@ export async function runTool(db: DB, userId: number, name: string, args: Args, 
       } catch (e) {
         return { error: (e as Error).message };
       }
+    case 'find_contact': {
+      const found = await searchContacts(db, userId, String(args.query ?? ''), 5);
+      return found.length ? { contatti: found.map(contactForAi) } : { nota: 'Nessun contatto in rubrica con questi dati: chiedi il recapito al titolare.' };
+    }
+    case 'save_contact': {
+      // Al telefono e su WhatsApp si aggiorna solo la scheda di chi sta parlando.
+      const own = channel !== 'web';
+      if (own && !counterpart) return { error: 'Numero del cliente sconosciuto: non posso salvare la scheda.' };
+      const input = { name: args.name, phone: own ? counterpart : args.phone, email: args.email, company: args.company, preferences: args.preferences, notes: own ? undefined : args.notes };
+      const r = await saveContact(db, userId, input, { mode: 'ai', source: channel });
+      return r ? { ok: true, contatto: contactForAi(r.contact) } : { error: 'Serve almeno un numero di telefono o una email.' };
+    }
     case 'open_panel':
       return { ok: true };
     default:

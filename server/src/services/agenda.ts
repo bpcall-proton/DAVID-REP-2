@@ -1,4 +1,5 @@
 import { find, withDefaults, type DB } from '../store/index.js';
+import { findContact, samePhone, saveContact } from './contacts.js';
 
 export interface Appointment {
   id: number;
@@ -122,7 +123,9 @@ export async function createAppointment(db: DB, userId: number, a: AppointmentIn
       updated_at: new Date().toISOString(),
     }),
   );
-  return { ok: true as const, appointment: (await getAppointment(db, userId, id))! };
+  const appointment = (await getAppointment(db, userId, id))!;
+  await rememberClient(db, userId, appointment);
+  return { ok: true as const, appointment };
 }
 
 export async function getAppointment(db: DB, userId: number, id: number) {
@@ -156,7 +159,9 @@ export async function updateAppointment(db: DB, userId: number, id: number, patc
     updated_at: new Date().toISOString(),
     ...(moved ? { reminded_24h: 0, reminded_1h: 0 } : {}),
   });
-  return { ok: true as const, appointment: (await getAppointment(db, userId, id))! };
+  const appointment = (await getAppointment(db, userId, id))!;
+  await rememberClient(db, userId, appointment);
+  return { ok: true as const, appointment };
 }
 
 export async function cancelAppointment(db: DB, userId: number, id: number) {
@@ -211,25 +216,30 @@ export async function checkAvailability(db: DB, userId: number, startsAt: string
   };
 }
 
-const digits = (n: string) => n.replace(/\D/g, '').replace(/^00/, '');
-/** Stesso numero, con o senza prefisso internazionale (al massimo 3 cifre in più). */
-const samePhone = (a: string, b: string) => {
-  const [x, y] = [digits(a), digits(b)].sort((p, q) => p.length - q.length);
-  return x.length >= 8 && y.endsWith(x) && y.length - x.length <= 3;
-};
+/** Chi prenota con un recapito finisce nella rubrica clienti (senza sovrascrivere quello che c'è già). */
+async function rememberClient(db: DB, userId: number, a: Appointment) {
+  if (!a.contact_phone && !a.contact_email) return;
+  await saveContact(db, userId, { name: a.contact_name, phone: a.contact_phone, email: a.contact_email }, { mode: 'auto', source: 'agenda' }).catch(() => undefined);
+}
 
-/** Chi ha già prenotato con questo numero: per riconoscere chi richiama e chiamarlo per nome. */
+/** Chi è in rubrica o ha già prenotato con questo numero: per riconoscere chi richiama e chiamarlo per nome. */
 export async function knownContact(db: DB, userId: number, phone: string, tz: string) {
-  const mine = await find<Appointment>(db, 'appointments', {
-    where: { user_id: userId },
-    filter: (r) => Boolean(r.contact_phone && r.contact_name && samePhone(r.contact_phone, phone || '')),
-    order: [['starts_at', 'desc']],
-  });
-  if (!mine.length) return undefined;
+  const [card, mine] = await Promise.all([
+    findContact(db, userId, { phone }),
+    find<Appointment>(db, 'appointments', {
+      where: { user_id: userId },
+      filter: (r) => Boolean(r.contact_phone && samePhone(r.contact_phone, phone || '')),
+      order: [['starts_at', 'desc']],
+    }),
+  ]);
+  const name = card?.name || mine.find((a) => a.contact_name)?.contact_name;
+  if (!name) return undefined;
   const upcoming = mine.filter((a) => a.starts_at > new Date().toISOString()).reverse();
   return {
-    name: mine[0].contact_name!,
-    email: mine.find((a) => a.contact_email)?.contact_email ?? null,
+    name,
+    email: card?.email ?? mine.find((a) => a.contact_email)?.contact_email ?? null,
+    preferences: card?.preferences ?? null,
+    notes: card?.notes ?? null,
     upcoming: upcoming.slice(0, 3).map((a) => ({ id: a.id, title: a.title, quando: formatLocal(a.starts_at, tz) })),
   };
 }
@@ -238,5 +248,6 @@ export async function knownCallerNote(db: DB, userId: number, phone: string, tz:
   const c = await knownContact(db, userId, phone, tz);
   if (!c) return '';
   const next = c.upcoming.length ? ` Ha in agenda: ${c.upcoming.map((u) => `«${u.title}» ${u.quando} (id ${u.id})`).join('; ')}.` : '';
-  return `Numero già noto: è ${c.name}, che ha già prenotato in passato. Salutalo per nome; se dice di essere un’altra persona, credigli. Prima di dare dettagli dei suoi appuntamenti fatti confermare il nome.${next}`;
+  const card = [c.preferences ? `Preferenze: ${c.preferences}.` : '', c.notes ? `Note del titolare: ${c.notes}.` : ''].filter(Boolean).join(' ');
+  return `Numero già noto: è ${c.name}, cliente in rubrica. Salutalo per nome; se dice di essere un’altra persona, credigli. Prima di dare dettagli dei suoi appuntamenti fatti confermare il nome.${next}${card ? ` ${card} Usale per servirlo meglio senza leggergliele.` : ''}`;
 }

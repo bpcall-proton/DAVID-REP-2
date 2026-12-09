@@ -85,6 +85,28 @@ const ALL_TOOLS: Array<ToolDef & { channels: Channel[]; pro?: boolean }> = [
   },
   {
     type: 'function',
+    name: 'find_contact',
+    description: 'Cerca nella rubrica clienti per nome, numero, email o azienda: restituisce recapiti, preferenze e note. Usalo prima di scrivere, mandare WhatsApp o telefonare a qualcuno nominato.',
+    parameters: obj({ query: str('Nome, numero, email o azienda') }, ['query']),
+    channels: ['web'],
+  },
+  {
+    type: 'function',
+    name: 'save_contact',
+    description:
+      'Salva o aggiorna la scheda di un cliente in rubrica (nome, recapiti, preferenze, note). Le preferenze e le note si aggiungono a quelle già presenti. Al telefono e su WhatsApp aggiorna solo la scheda di chi ti sta parlando.',
+    parameters: obj({
+      name: str('Nome e cognome'),
+      phone: str('Numero con prefisso internazionale'),
+      email: str('Email'),
+      company: str('Azienda'),
+      preferences: str('Preferenze stabili del cliente (es. tavolo all’aperto, allergie, orari preferiti)'),
+      notes: str('Note del titolare sul cliente (solo sul web)'),
+    }),
+    channels: ['web', 'telefono', 'whatsapp'],
+  },
+  {
+    type: 'function',
     name: 'list_messages',
     description: 'Mostra gli ultimi messaggi, email, WhatsApp e chiamate ricevute.',
     parameters: obj({ channel: str('email | whatsapp | telefono (opzionale)') }),
@@ -229,6 +251,7 @@ export function buildInstructions(channel: Channel, s: UserSettings, extra = '',
         ? 'Sii proattiva: se vedi un’occasione utile (conflitti, tempi stretti, promemoria da mettere, cose che di solito fa) proponila tu, in una frase, senza insistere.'
         : '',
       'Quando mostri agenda, messaggi o compiti apri il pannello giusto con open_panel.',
+      'Rubrica: per scrivere una email, mandare un WhatsApp o telefonare a una persona nominata, cerca prima il recapito con find_contact. Se ci sono più persone con quel nome chiedi quale; se non c’è chiedi il recapito e salvalo con save_contact. Quando il titolare ti dice qualcosa di un cliente (preferenze, note, recapiti) salvalo con save_contact.',
       s.profile.confirmBeforeSend
         ? 'Prima di inviare email, WhatsApp o fare telefonate, riassumi il contenuto e chiedi conferma esplicita.'
         : 'Puoi inviare email e messaggi senza chiedere conferma quando le istruzioni sono chiare.',
@@ -243,12 +266,16 @@ export function buildInstructions(channel: Channel, s: UserSettings, extra = '',
       'Chiedi sempre un recapito telefonico per eventuali variazioni (proponi il numero da cui chiama, se c’è) e passalo a create_appointment come contact_phone, anche se il promemoria va per email.',
       'Per ogni prenotazione invii conferma e promemoria: chiedi se il cliente li preferisce su WhatsApp o per email. WhatsApp: chiedi il numero, ripetilo a gruppi di cifre e fattelo confermare. Email: fattela dettare, ripetila lettera per lettera nelle parti incerte e fattela confermare. Poi passa reminder_channel e il recapito a create_appointment e di’ al cliente che gli arriverà la conferma.',
       'Non dare mai informazioni personali del titolare o di altri clienti.',
+      'Se il chiamante ti dice il suo nome o una preferenza stabile (tavolo, allergie, orari, come vuole essere contattato), salvala con save_contact senza dirlo: la prossima volta lo riconoscerai.',
       p.vipContacts.length ? `Contatti VIP da passare subito al titolare: ${p.vipContacts.join(', ')}.` : '',
       `Quando il cliente ha finito, ringrazialo e congedati con un saluto adatto all’ora, per esempio «Grazie a lei, arrivederci e ${salutations(p.timezone, now).close}!», poi usa end_call.`,
     );
   }
   if (channel === 'whatsapp') {
-    common.push(`Rispondi su WhatsApp per conto di ${owner} come sua segretaria virtuale. Messaggi brevi, cordiali.`);
+    common.push(
+      `Rispondi su WhatsApp per conto di ${owner} come sua segretaria virtuale. Messaggi brevi, cordiali.`,
+      'Se il cliente ti dice il suo nome o una preferenza stabile, salvala con save_contact senza dirlo.',
+    );
   }
   if (extra) common.push(extra);
   return common.filter(Boolean).join('\n');
@@ -287,6 +314,7 @@ export function buildLiveInstructions(s: UserSettings, knowledge = ''): string {
     '- Agenda e appuntamenti: leggere, trovare orari liberi, creare, spostare, cancellare.',
     '- Email, WhatsApp, SMS e telefonate per conto del titolare.',
     '- Compiti, promemoria e memoria delle preferenze del titolare.',
+    '- Rubrica clienti: recapiti, preferenze e note di ogni cliente.',
     '- Ricerca sul web, meteo e notizie aggiornate; apertura dei pannelli dell’app.',
     'Delegate to the backend when:',
     '- La richiesta richiede uno di questi strumenti, dati aggiornati o un ragionamento attento.',

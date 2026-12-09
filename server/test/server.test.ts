@@ -669,3 +669,73 @@ describe('accesso con Google (Firebase) e dati persistenti', () => {
     if (!onFirestore) await db2.close?.();
   });
 });
+
+describe('rubrica clienti', () => {
+  it('salva i clienti da prenotazioni e chiamate, li riconosce e importa la rubrica senza doppioni', async () => {
+    const { searchContacts, contactCard, saveContact } = await import('../src/services/contacts.js');
+    const { runTool } = await import('../src/services/tools.js');
+    const { listChats } = await import('../src/services/whatsapp.js');
+    const u = await newUser('rubrica@a.it');
+    const tz = 'Europe/Rome';
+    await createAppointment(db, u, { title: 'Cena', starts_at: '2031-02-10T19:00:00Z', contact_name: 'Giulia Bianchi', contact_phone: '+39 347 555 1234', contact_email: 'Giulia@Example.it' });
+    const [giulia] = await searchContacts(db, u, 'giulia');
+    expect(giulia).toMatchObject({ name: 'Giulia Bianchi', phone: '393475551234', email: 'giulia@example.it', source: 'agenda' });
+
+    expect(await runTool(db, u, 'save_contact', { phone: '+39 333 000 0000', preferences: 'Tavolo all’aperto', notes: 'x' }, 'telefono', '00393475551234')).toMatchObject({ ok: true });
+    expect(await runTool(db, u, 'save_contact', { preferences: 'Tavolo all’aperto' }, 'telefono', '393475551234')).toMatchObject({ ok: true });
+    expect(await runTool(db, u, 'save_contact', { name: 'Mario' }, 'whatsapp')).toHaveProperty('error');
+    const note = await knownCallerNote(db, u, '3475551234', tz);
+    expect(note).toContain('Giulia Bianchi');
+    expect(note).toContain('Preferenze: Tavolo all’aperto.');
+    expect(note).not.toContain('Note del titolare');
+    expect((await searchContacts(db, u, '333 000'))).toHaveLength(0);
+
+    await saveContact(db, u, { phone: '+39 320 111 2222' }, { mode: 'auto', source: 'telefono', touch: true });
+    expect(await knownCallerNote(db, u, '3201112222', tz)).toBe('');
+
+    const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { name: 'R', email: 'rubrica-api@a.it', password: 'password123' } });
+    const auth = { authorization: `Bearer ${res.json().token}` };
+    const imp = await app.inject({
+      method: 'POST',
+      url: '/api/contacts/import',
+      headers: auth,
+      payload: { contacts: [{ name: 'Luca Verdi', phone: '0039 345 999 8877' }, { name: 'Luca V.', phone: '+393459998877', email: 'luca@x.it' }, { name: '', phone: '3331' }] },
+    });
+    expect(imp.json()).toEqual({ created: 1, updated: 1, skipped: 1 });
+    const list = (await app.inject({ url: '/api/contacts?q=luca', headers: auth })).json();
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ name: 'Luca Verdi', email: 'luca@x.it' });
+    expect((await app.inject({ method: 'PATCH', url: `/api/contacts/${list[0].id}`, headers: auth, payload: { email: 'non-valida' } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PATCH', url: `/api/contacts/${list[0].id}`, headers: auth, payload: { notes: 'Cliente storico', company: '' } })).json()).toMatchObject({ notes: 'Cliente storico', company: null });
+    expect((await app.inject({ method: 'POST', url: '/api/contacts', headers: auth, payload: { notes: 'solo note' } })).statusCode).toBe(400);
+    expect((await app.inject({ url: `/api/contacts/${giulia.id}`, headers: auth })).statusCode).toBe(404);
+
+    expect(await runTool(db, u, 'find_contact', { query: 'bianchi' }, 'web')).toMatchObject({ contatti: [{ name: 'Giulia Bianchi', phone: '+393475551234', email: 'giulia@example.it' }] });
+    const card = await contactCard(db, u, giulia.id);
+    expect(card?.appointments.map((a) => a.title)).toEqual(['Cena']);
+    await db.insert('messages', withDefaults('messages', { user_id: u, channel: 'whatsapp', direction: 'in', counterpart: '393475551234', subject: 'Giuly', body: 'Ciao', status: 'received' }));
+    expect((await listChats(db, u))[0].name).toBe('Giulia Bianchi');
+    expect((await contactCard(db, u, giulia.id))?.messages).toHaveLength(1);
+    const s = await getSettings(db, u);
+    expect(toolsFor('telefono', s).map((t) => t.name)).toContain('save_contact');
+    expect(toolsFor('telefono', s).map((t) => t.name)).not.toContain('find_contact');
+    expect(buildInstructions('web', s)).toContain('find_contact');
+  });
+});
+
+describe('conversazioni precedenti', () => {
+  it('ricorda la bozza preparata nella conversazione prima e la passa alla successiva', async () => {
+    const { saveConversation, ownerKnowledge } = await import('../src/services/memory.js');
+    const u = await newUser('bozze@a.it');
+    await saveConversation(db, u, 'Titolare: prepara un WhatsApp per Marco: «Ci vediamo domani alle 10»\nSofia: Ecco la bozza: «Ci vediamo domani alle 10». La invio?\nTitolare: aspetta');
+    for (let i = 0; i < 6; i++) await saveConversation(db, u, `Titolare: ${'chiacchiera '.repeat(300)}${i}`);
+    const k = await ownerKnowledge(db, u);
+    expect(k).toContain('Ultime conversazioni');
+    expect(k).toContain('chiacchiera 5');
+    expect(k.length).toBeLessThan(15000);
+    const v = await newUser('bozze2@a.it');
+    await saveConversation(db, v, 'Titolare: prepara la mail per Anna con il preventivo');
+    expect(await ownerKnowledge(db, v)).toContain('mail per Anna');
+    expect(await ownerKnowledge(db, v)).not.toContain('Marco');
+  });
+});
