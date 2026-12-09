@@ -6,7 +6,7 @@ import { RealtimeVoice, type VoiceStatus } from '../voice/realtime';
 import { WakeWord, wakeWordSupported } from '../voice/wakeword';
 import { askMicOnce } from '../voice/mic';
 import { useAuth } from '../lib/auth';
-import { api } from '../lib/api';
+import { api, getServerUrl, getToken } from '../lib/api';
 
 export type Panel = 'nessuno' | 'agenda' | 'messaggi' | 'compiti';
 export interface Line {
@@ -117,10 +117,27 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   // A fine conversazione Sofia impara dal dialogo (preferenze, abitudini) in background.
   useEffect(() => {
     if (status !== 'off' || !said.current.length) return;
-    const transcript = said.current.join('\n');
+    const transcript = said.current.join('\n').slice(-50000);
     said.current = [];
     void api('/learn', { body: { transcript } }).catch(() => undefined);
   }, [status]);
+
+  // Se si chiude l'app a conversazione aperta, quello che vi siete detti viene salvato lo stesso.
+  useEffect(() => {
+    const flush = () => {
+      if (!said.current.length) return;
+      const transcript = said.current.join('\n');
+      said.current = [];
+      void fetch(`${getServerUrl()}/api/learn`, {
+        method: 'POST',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` },
+        body: JSON.stringify({ transcript: transcript.slice(-50000) }),
+      }).catch(() => undefined);
+    };
+    window.addEventListener('pagehide', flush);
+    return () => window.removeEventListener('pagehide', flush);
+  }, []);
 
   const start = useCallback(
     (first?: string) => {

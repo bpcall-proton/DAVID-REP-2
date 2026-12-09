@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { RELOAD_EVENT } from '../assistant/AssistantContext';
 import { api, cached, dt } from '../lib/api';
 
@@ -25,7 +25,8 @@ const label = (c: Pick<Chat, 'name' | 'phone'>) => c.name || `+${c.phone}`;
 export default function WhatsApp() {
   const [chats, setChats] = useState<Chat[]>(() => cached<{ chats: Chat[] }>('/whatsapp/chats')?.chats ?? []);
   const [configured, setConfigured] = useState(true);
-  const [sel, setSel] = useState<string>('');
+  const [params] = useSearchParams();
+  const [sel, setSel] = useState<string>(() => params.get('tel')?.replace(/\D/g, '') ?? '');
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
   const [q, setQ] = useState('');
@@ -129,6 +130,9 @@ export default function WhatsApp() {
               </button>
               <b>{label(current)}</b>
               <span className="muted">+{current.phone}</span>
+              <Link className="btn-ghost wa-card" to={`/contatti?tel=${current.phone}${current.name ? `&nome=${encodeURIComponent(current.name)}` : ''}`}>
+                Scheda cliente
+              </Link>
             </header>
             <div className="wa-msgs">
               {msgs.map((m) => (

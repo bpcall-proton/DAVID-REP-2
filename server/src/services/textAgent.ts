@@ -15,7 +15,7 @@ async function textClient(db: DB, userId: number, preferCustom: boolean) {
 }
 
 /** Agente testuale con strumenti (WhatsApp, compiti Pro). */
-export async function runTextAgent(db: DB, userId: number, channel: Channel, history: Msg[], extra = '') {
+export async function runTextAgent(db: DB, userId: number, channel: Channel, history: Msg[], extra = '', counterpart?: string) {
   if (!(await consumeCredits(db, userId, CREDIT_COST.text_reply, `Risposta ${channel}`))) throw new Error('Crediti AI esauriti');
   const s = await getSettings(db, userId);
   const { client, model } = await textClient(db, userId, true);
@@ -34,7 +34,7 @@ export async function runTextAgent(db: DB, userId: number, channel: Channel, his
       } catch {
         /* argomenti non validi */
       }
-      const out = await runTool(db, userId, call.function.name, args, channel).catch((e) => ({ error: String(e) }));
+      const out = await runTool(db, userId, call.function.name, args, channel, counterpart).catch((e) => ({ error: String(e) }));
       messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(out) });
     }
   }

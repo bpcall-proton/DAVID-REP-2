@@ -8,6 +8,7 @@ import Calendar from './pages/Calendar';
 import Appointments from './pages/Appointments';
 import WhatsApp from './pages/WhatsApp';
 import Mail from './pages/Mail';
+import Contacts from './pages/Contacts';
 import Service from './pages/Service';
 import Settings from './pages/Settings';
 import Admin from './pages/Admin';
@@ -38,6 +39,7 @@ export default function App() {
             <NavLink to="/appuntamenti">Appuntamenti</NavLink>
             <NavLink to="/mail">Mail</NavLink>
             <NavLink to="/whatsapp">WhatsApp</NavLink>
+            <NavLink to="/contatti">Contatti</NavLink>
             <NavLink to="/servizio">Servizio</NavLink>
             <NavLink to="/impostazioni">Impostazioni</NavLink>
             {me.user.role === 'admin' && <NavLink to="/admin">Admin</NavLink>}
@@ -66,6 +68,7 @@ export default function App() {
             <Route path="/appuntamenti" element={<Appointments />} />
             <Route path="/mail" element={<Mail />} />
             <Route path="/whatsapp" element={<WhatsApp />} />
+            <Route path="/contatti" element={<Contacts />} />
             <Route path="/servizio" element={<Service />} />
             <Route path="/impostazioni" element={<Settings />} />
             {me.user.role === 'admin' && <Route path="/admin/*" element={<Admin />} />}

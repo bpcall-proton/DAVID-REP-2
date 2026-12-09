@@ -1,4 +1,4 @@
-import { find, sqlTime, withDefaults, type DB } from '../store/index.js';
+import { find, kvGet, kvSet, sqlTime, withDefaults, type DB } from '../store/index.js';
 import { config } from '../config.js';
 import { CREDIT_COST, consumeCredits } from './billing.js';
 import { openaiFor } from './openai.js';
@@ -67,6 +67,35 @@ export async function addMemory(db: DB, userId: number, content: string, kind: M
   return true;
 }
 
+interface ChatLog {
+  at: string;
+  text: string;
+}
+const chatKey = (userId: number) => `chat-log:${userId}`;
+const CHAT_KEEP = 30 * 86400000;
+
+/** Archivia le ultime conversazioni personali, così Sofia può riprendere discorsi e bozze lasciati a metà. */
+export async function saveConversation(db: DB, userId: number, transcript: string) {
+  const text = transcript.trim();
+  if (!text) return;
+  const log = (await kvGet<ChatLog[]>(db, chatKey(userId))) ?? [];
+  log.push({ at: new Date().toISOString(), text: text.slice(-8000) });
+  let size = 0;
+  const kept = log.reverse().filter((c) => (size += c.text.length) <= 24000).reverse();
+  await kvSet(db, chatKey(userId), kept, CHAT_KEEP);
+}
+
+async function recentConversations(db: DB, userId: number, tz: string) {
+  const log = (await kvGet<ChatLog[]>(db, chatKey(userId))) ?? [];
+  let size = 0;
+  const when = new Intl.DateTimeFormat('it-IT', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  return log
+    .reverse()
+    .filter((c) => (size += c.text.length) <= 10000)
+    .reverse()
+    .map((c) => `[${when.format(new Date(c.at))}]\n${c.text}`);
+}
+
 /** Ciò che Sofia sa del titolare, da mettere nelle istruzioni della conversazione personale (non nelle telefonate). */
 export async function ownerKnowledge(db: DB, userId: number): Promise<string> {
   const s = await getSettings(db, userId);
@@ -79,6 +108,12 @@ export async function ownerKnowledge(db: DB, userId: number): Promise<string> {
   if (rules.length) out.push('Regole che il titolare ti ha insegnato correggendoti: seguile sempre, hanno la precedenza.', ...rules.map((m) => `- ${m.content}`));
   if (rows.length) out.push('Cosa sai del titolare (preferenze, abitudini, contatti): usalo sempre senza ripeterlo ogni volta.', ...rows.map((m) => `- [${m.kind}] ${m.content}`));
   if (tips.length) out.push('Consigli che hai preparato per il titolare: proponine uno quando è il momento giusto, in una frase.', ...tips.map((m) => `- ${m.content}`));
+  const chats = await recentConversations(db, userId, s.profile.timezone);
+  if (chats.length)
+    out.push(
+      'Ultime conversazioni con il titolare, dalla più vecchia alla più recente. Se riprende un discorso, una mail o un messaggio preparato prima («inoltra quel messaggio», «manda la mail di prima»), riprendilo da qui con lo stesso testo e destinatario, senza farti rispiegare. Non riassumerle se non te lo chiede.',
+      ...chats,
+    );
   return out.join('\n');
 }
 

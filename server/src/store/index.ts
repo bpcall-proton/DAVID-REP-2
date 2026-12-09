@@ -12,6 +12,7 @@ export type Table =
   | 'messages'
   | 'emails'
   | 'calls'
+  | 'contacts'
   | 'memories'
   | 'tasks'
   | 'audit'
@@ -92,6 +93,7 @@ export const DEFAULTS: Partial<Record<Table, () => Row>> = {
   messages: () => ({ subject: null, status: 'sent', created_at: sqlTime() }),
   emails: () => ({ uid: null, in_reply_to: null, from_name: null, from_addr: null, to_addr: null, cc: null, subject: null, snippet: null, body_text: null, body_html: null, attachments: null, seen: 0, created_at: sqlTime() }),
   calls: () => ({ caller: null, callee: null, started_at: sqlTime(), ended_at: null, seconds: 0, summary: null, transcript: null }),
+  contacts: () => ({ name: null, phone: null, email: null, company: null, preferences: null, notes: null, source: 'manuale', last_contact_at: null, created_at: sqlTime(), updated_at: null }),
   memories: () => ({ kind: 'nota', source: 'conversazione', created_at: sqlTime() }),
   tasks: () => ({ status: 'queued', result: null, created_at: sqlTime(), finished_at: null }),
   audit: () => ({ target: null, created_at: sqlTime() }),
@@ -154,10 +156,11 @@ export async function updateWhere(db: Store, t: Table, q: Query, patch: Row) {
 }
 
 /** Tabelle con i dati di un utente: si cancellano con lui (GDPR). */
-export const USER_TABLES: Table[] = ['transactions', 'appointments', 'messages', 'emails', 'calls', 'memories', 'tasks'];
+export const USER_TABLES: Table[] = ['transactions', 'appointments', 'contacts', 'messages', 'emails', 'calls', 'memories', 'tasks'];
 
 export async function deleteUser(db: Store, userId: number) {
   for (const t of USER_TABLES) await db.removeWhere(t, { user_id: userId });
+  await db.remove('kv', `chat-log:${userId}`);
   await db.remove('subscriptions', userId);
   await db.remove('settings', userId);
   await db.remove('users', userId);

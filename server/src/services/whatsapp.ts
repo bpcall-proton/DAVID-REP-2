@@ -1,5 +1,6 @@
 import { find, withDefaults, type DB } from '../store/index.js';
 import type { UserSettings } from './settings.js';
+import { listContacts, samePhone } from './contacts.js';
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
 
@@ -53,6 +54,8 @@ export async function listChats(db: DB, userId: number): Promise<ChatSummary[]> 
     c.total++;
     chats.set(m.counterpart, c);
   }
+  const book = (await listContacts(db, userId)).filter((c) => c.name && c.phone);
+  for (const c of chats.values()) c.name = book.find((b) => samePhone(b.phone!, c.phone))?.name ?? c.name;
   return [...chats.values()].sort((a, b) => (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0));
 }
 

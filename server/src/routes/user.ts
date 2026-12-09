@@ -30,7 +30,8 @@ import { mailerConfigured, sendMail } from '../services/mailer.js';
 import { getPublicSettings, getSettings, saveSettings } from '../services/settings.js';
 import { directSession, novaSession, novaReply, type NovaMessage } from '../services/novaVoice.js';
 import { runTool } from '../services/tools.js';
-import { learnFromConversation, ownerKnowledge } from '../services/memory.js';
+import { contactCard, deleteContact, importContacts, listContacts, saveContact, searchContacts } from '../services/contacts.js';
+import { learnFromConversation, ownerKnowledge, saveConversation } from '../services/memory.js';
 
 type Guard = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 
@@ -212,6 +213,33 @@ export const userRoutes =
       return r;
     });
 
+    // ---- Rubrica clienti ----
+    const field = (max: number) => z.string().max(max).nullish();
+    const contactBody = z.object({ name: field(200), phone: field(40), email: field(200), company: field(200), preferences: field(4000), notes: field(4000) });
+    const contactId = (req: FastifyRequest) => Number((req.params as { id: string }).id);
+    app.get('/contacts', async (req) => {
+      const q = String((req.query as { q?: string }).q ?? '').trim();
+      return q ? searchContacts(db, uid(req), q) : listContacts(db, uid(req));
+    });
+    app.get('/contacts/:id', async (req, reply) => (await contactCard(db, uid(req), contactId(req))) ?? reply.code(404).send({ error: 'Contatto non trovato' }));
+    const saveCard = async (req: FastifyRequest, reply: FastifyReply, id?: number) => {
+      try {
+        const r = await saveContact(db, uid(req), contactBody.parse(req.body), { mode: 'manual', source: 'manuale', id });
+        if (r) return r.contact;
+        return id ? reply.code(404).send({ error: 'Contatto non trovato' }) : reply.code(400).send({ error: 'Inserisci almeno nome, telefono o email' });
+      } catch (e) {
+        if (e instanceof z.ZodError) throw e;
+        return reply.code(400).send({ error: (e as Error).message });
+      }
+    };
+    app.post('/contacts', async (req, reply) => saveCard(req, reply));
+    app.patch('/contacts/:id', async (req, reply) => saveCard(req, reply, contactId(req)));
+    app.delete('/contacts/:id', async (req) => deleteContact(db, uid(req), contactId(req)));
+    app.post('/contacts/import', { bodyLimit: 5 * 1024 * 1024 }, async (req) => {
+      const { contacts } = z.object({ contacts: z.array(contactBody).max(5000) }).parse(req.body);
+      return importContacts(db, uid(req), contacts);
+    });
+
     // ---- Google Calendar ----
     app.get('/google/status', async (req) => {
       const i = (await getSettings(db, uid(req))).integrations;
@@ -319,6 +347,7 @@ export const userRoutes =
     app.post('/learn', async (req) => {
       const { transcript } = z.object({ transcript: z.string().max(50000) }).parse(req.body);
       const userId = uid(req);
+      await saveConversation(db, userId, transcript);
       void learnFromConversation(db, userId, transcript).catch((e) => req.log.warn({ err: e }, 'apprendimento non riuscito'));
       return { ok: true };
     });
