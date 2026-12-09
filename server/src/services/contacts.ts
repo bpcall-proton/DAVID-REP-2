@@ -26,10 +26,11 @@ export type ContactInput = Partial<Record<'name' | 'phone' | 'email' | 'company'
 export type SaveMode = 'auto' | 'ai' | 'manual';
 
 const digits = (n: string) => n.replace(/\D/g, '').replace(/^00/, '');
-/** Stesso numero, con o senza prefisso internazionale (al massimo 3 cifre in più). */
+/** Stesso numero, con o senza prefisso internazionale (al massimo 3 cifre in più) e con o senza lo 0 nazionale (07700… = +447700…). */
 export const samePhone = (a: string, b: string) => {
   const [x, y] = [digits(a), digits(b)].sort((p, q) => p.length - q.length);
-  return x.length >= 8 && y.endsWith(x) && y.length - x.length <= 3;
+  const local = x.replace(/^0/, '');
+  return x.length >= 8 && (y.endsWith(x) || (local !== x && y.length > x.length && y.endsWith(local))) && y.length - x.length <= 3;
 };
 const cleanPhone = (p?: string | null) => {
   const d = p ? digits(p) : '';
