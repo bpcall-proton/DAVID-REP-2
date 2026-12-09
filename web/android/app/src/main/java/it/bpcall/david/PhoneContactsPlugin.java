@@ -39,13 +39,15 @@ public class PhoneContactsPlugin extends Plugin {
 
     private void read(PluginCall call) {
         Map<Long, JSObject> byId = new LinkedHashMap<>();
-        String[] cols = { Data.CONTACT_ID, Data.DISPLAY_NAME, Data.MIMETYPE, Data.DATA1 };
+        String[] cols = { Data.CONTACT_ID, Data.DISPLAY_NAME, Data.MIMETYPE, Data.DATA1, Phone.NORMALIZED_NUMBER };
         String where = Data.MIMETYPE + " IN (?,?,?)";
         String[] args = { Phone.CONTENT_ITEM_TYPE, Email.CONTENT_ITEM_TYPE, Organization.CONTENT_ITEM_TYPE };
         try (Cursor c = getContext().getContentResolver().query(Data.CONTENT_URI, cols, where, args, Data.IS_PRIMARY + " DESC")) {
             while (c != null && c.moveToNext()) {
                 long id = c.getLong(0);
-                String value = c.getString(3);
+                boolean phone = Phone.CONTENT_ITEM_TYPE.equals(c.getString(2));
+                // Numero internazionale (+39...) quando Android lo conosce, così il prefisso non si perde.
+                String value = phone && c.getString(4) != null ? c.getString(4) : c.getString(3);
                 if (value == null || value.trim().isEmpty()) continue;
                 JSObject o = byId.get(id);
                 if (o == null) {
@@ -53,7 +55,7 @@ public class PhoneContactsPlugin extends Plugin {
                     o.put("name", c.getString(1));
                     byId.put(id, o);
                 }
-                String key = Phone.CONTENT_ITEM_TYPE.equals(c.getString(2)) ? "phone" : Email.CONTENT_ITEM_TYPE.equals(c.getString(2)) ? "email" : "company";
+                String key = phone ? "phone" : Email.CONTENT_ITEM_TYPE.equals(c.getString(2)) ? "email" : "company";
                 if (!o.has(key)) o.put(key, value.trim());
             }
         } catch (Exception e) {
