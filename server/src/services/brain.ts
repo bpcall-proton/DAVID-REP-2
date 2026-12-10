@@ -32,7 +32,7 @@ export function brainReady(s: UserSettings) {
 }
 
 function codexClient(s: UserSettings) {
-  return s.engine.codexApiKey ? new OpenAI({ apiKey: s.engine.codexApiKey }) : openaiFor(s);
+  return brainOf(s).kind === 'codex' && s.engine.codexApiKey ? new OpenAI({ apiKey: s.engine.codexApiKey }) : openaiFor(s);
 }
 
 /**
