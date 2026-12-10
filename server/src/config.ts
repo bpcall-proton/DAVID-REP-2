@@ -26,7 +26,9 @@ export const config = {
   liveBackendModel: env.LIVE_BACKEND_MODEL ?? 'gpt-6-luna',
   defaultVoice: env.REALTIME_VOICE ?? 'marin',
   searchModel: env.SEARCH_MODEL ?? 'gpt-4.1-mini',
-  codexModel: env.CODEX_MODEL ?? 'gpt-5-codex',
+  /** «Codex» di Sofia: i modelli *-codex sono dismessi, OpenAI indica GPT-6.2 Sol per ragionamento, codice e agenti. */
+  codexModel: env.CODEX_MODEL ?? 'gpt-6.2-sol',
+  codexEffort: env.CODEX_EFFORT ?? 'low',
   openaiWebhookSecret: env.OPENAI_WEBHOOK_SECRET ?? '',
   stripeKey: env.STRIPE_SECRET_KEY ?? '',
   stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? '',

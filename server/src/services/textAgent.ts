@@ -5,6 +5,7 @@ import { CREDIT_COST, consumeCredits } from './billing.js';
 import { customLlm, openaiFor } from './openai.js';
 import { getSettings } from './settings.js';
 import { runTool } from './tools.js';
+import { reason } from './brain.js';
 
 type Msg = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; tool_call_id?: string; tool_calls?: any[] };
 
@@ -14,31 +15,17 @@ async function textClient(db: DB, userId: number, preferCustom: boolean) {
   return custom ?? { client: openaiFor(s), model: config.searchModel };
 }
 
-/** Agente testuale con strumenti (WhatsApp, compiti Pro). */
+/** Agente testuale con strumenti (WhatsApp, compiti Pro): ragiona con il cervello scelto in Impostazioni. */
 export async function runTextAgent(db: DB, userId: number, channel: Channel, history: Msg[], extra = '', counterpart?: string) {
   if (!(await consumeCredits(db, userId, CREDIT_COST.text_reply, `Risposta ${channel}`))) throw new Error('Crediti AI esauriti');
   const s = await getSettings(db, userId);
-  const { client, model } = await textClient(db, userId, true);
-  const tools = toolsFor(channel, s).map((t) => ({ type: 'function' as const, function: { name: t.name, description: t.description, parameters: t.parameters } }));
-  const messages: Msg[] = [{ role: 'system', content: buildInstructions(channel, s, extra) }, ...history];
-  for (let i = 0; i < 5; i++) {
-    const r = await client.chat.completions.create({ model, messages: messages as any, tools: tools.length ? tools : undefined });
-    const m = r.choices[0].message;
-    if (!m.tool_calls?.length) return m.content ?? '';
-    messages.push({ role: 'assistant', content: m.content ?? '', tool_calls: m.tool_calls });
-    for (const call of m.tool_calls) {
-      if (call.type !== 'function') continue;
-      let args = {};
-      try {
-        args = JSON.parse(call.function.arguments || '{}');
-      } catch {
-        /* argomenti non validi */
-      }
-      const out = await runTool(db, userId, call.function.name, args, channel, counterpart).catch((e) => ({ error: String(e) }));
-      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(out) });
-    }
-  }
-  return 'Ho bisogno di un momento in più, ti ricontatto a breve.';
+  const { text } = await reason(s, {
+    instructions: buildInstructions(channel, s, extra),
+    input: history.filter((m): m is Msg & { role: 'user' | 'assistant' } => m.role === 'user' || m.role === 'assistant').map((m) => ({ role: m.role, content: m.content })),
+    tools: toolsFor(channel, s),
+    onTool: (name, args) => runTool(db, userId, name, args, channel, counterpart),
+  });
+  return text || 'Ho bisogno di un momento in più, ti ricontatto a breve.';
 }
 
 export async function summarize(db: DB, userId: number, transcript: string) {

@@ -30,6 +30,7 @@ import { mailerConfigured, sendMail } from '../services/mailer.js';
 import { getPublicSettings, getSettings, saveSettings } from '../services/settings.js';
 import { directSession, novaSession, novaReply, type NovaMessage } from '../services/novaVoice.js';
 import { runTool } from '../services/tools.js';
+import { brainOf, brainReady, reason } from '../services/brain.js';
 import { contactCard, deleteContact, importContacts, listContacts, saveContact, searchContacts } from '../services/contacts.js';
 import { learnFromConversation, ownerKnowledge, saveConversation } from '../services/memory.js';
 
@@ -155,10 +156,10 @@ export const userRoutes =
     // ---- Verifica collegamenti (semaforo in Impostazioni) ----
     app.get('/integrations/status', async (req) => {
       const s = await getSettings(db, uid(req));
-      return { mail: mailerConfigured(s), whatsapp: whatsappConfigured(s), openai: Boolean(openaiKeyFor(s)), email: req.user!.email, phone: s.profile.ownerPhone };
+      return { mail: mailerConfigured(s), whatsapp: whatsappConfigured(s), openai: Boolean(openaiKeyFor(s)), brain: brainReady(s), email: req.user!.email, phone: s.profile.ownerPhone };
     });
     app.post('/integrations/test', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
-      const { target, to } = z.object({ target: z.enum(['mail', 'whatsapp', 'openai']), to: z.string().trim().max(200).optional() }).parse(req.body);
+      const { target, to } = z.object({ target: z.enum(['mail', 'whatsapp', 'openai', 'brain']), to: z.string().trim().max(200).optional() }).parse(req.body);
       const s = await getSettings(db, uid(req));
       const text = `Prova di ${s.profile.assistantName}: se leggi questo messaggio, il collegamento funziona.`;
       try {
@@ -172,6 +173,13 @@ export const userRoutes =
           if (!dest) return reply.code(400).send({ error: 'Scrivi il numero a cui mandare la prova (o il tuo cellulare nel profilo).' });
           await sendWhatsapp(s, dest, text);
           return { ok: true, detail: `WhatsApp di prova inviato a ${dest}` };
+        }
+        if (target === 'brain') {
+          const t0 = Date.now();
+          const r = await reason(s, { instructions: 'Rispondi solo con la parola OK.', input: [{ role: 'user', content: 'Prova di collegamento' }], tools: [], onTool: async () => null, steps: 1 });
+          if (!r.text) throw new Error('Il modello non ha risposto');
+          const { kind, model } = brainOf(s);
+          return { ok: true, detail: `${kind === 'custom' ? 'Vostro LLM' : kind === 'codex' ? 'Codex' : 'Luna'} (${model}) risponde in ${((Date.now() - t0) / 1000).toFixed(1).replace('.', ',')} s` };
         }
         await openaiFor(s).models.retrieve(config.realtimeModel);
         return { ok: true, detail: `Chiave OpenAI valida, modello ${config.realtimeModel} disponibile` };

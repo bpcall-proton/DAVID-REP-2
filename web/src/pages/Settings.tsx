@@ -35,8 +35,11 @@ const GROUPS: Array<{ title: string; hint?: string; fields: Field[] }> = [
   },
   {
     title: 'Motore AI',
-    hint: 'Sofia parla con GPT-Live 1.1 (ascolta anche mentre parla) e usa GPT-6 Luna per agenda, messaggi e ricerche. Pro: i compiti lunghi vanno in background al tuo LLM + Codex.',
+    hint: 'Sofia parla con GPT Realtime e risponde subito; per ragionare, scrivere mail e WhatsApp e svolgere i compiti usa il cervello scelto qui (Codex o il vostro LLM su GPU). Dopo aver salvato premi Prova nel semaforo.',
     fields: [
+      ['engine', 'brain', 'Cervello di Sofia (ragionamento e compiti): codex, luna (più economico) o custom (il vostro LLM)', 'select', ['codex', 'luna', 'custom']],
+      ['engine', 'codexModel', 'Modello Codex (vuoto = gpt-6.2-sol)'],
+      ['engine', 'codexApiKey', 'Chiave API OpenAI per Codex (vuoto = chiave OpenAI dell’account)', 'password'],
       ['engine', 'mode', 'Modalità', 'select', ['veloce', 'pro']],
       ['engine', 'voice', 'Voce di Sofia', 'select', VOICES],
       ['engine', 'customVoiceId', 'ID voce personalizzata OpenAI (voice_…), opzionale'],
@@ -44,7 +47,6 @@ const GROUPS: Array<{ title: string; hint?: string; fields: Field[] }> = [
       ['engine', 'customLlmModel', 'Il tuo LLM — modello'],
       ['engine', 'customLlmApiKey', 'Il tuo LLM — chiave API', 'password'],
       ['engine', 'codexEnabled', 'Usa Codex per i compiti di codice', 'bool'],
-      ['engine', 'codexModel', 'Modello Codex'],
     ],
   },
   {
@@ -333,19 +335,20 @@ function DriveBackup() {
   );
 }
 
-type Target = 'mail' | 'whatsapp' | 'openai';
+type Target = 'mail' | 'whatsapp' | 'openai' | 'brain';
 type Check = { state: 'off' | 'todo' | 'ok' | 'ko'; detail: string };
 const TARGETS: Array<[Target, string, string]> = [
   ['mail', 'Email', 'Destinatario (vuoto = la tua email)'],
   ['whatsapp', 'WhatsApp', 'Numero (vuoto = il tuo cellulare)'],
   ['openai', 'OpenAI', ''],
+  ['brain', 'Cervello (Codex o vostro LLM)', ''],
 ];
 const LIGHT = { off: '#e5484d', todo: '#f5a524', ok: '#30a46c', ko: '#e5484d' };
 
 /** Semaforo dei collegamenti: rosso = non configurato o prova fallita, giallo = da provare, verde = prova riuscita. */
 function Connections() {
   const [checks, setChecks] = useState<Record<Target, Check> | null>(null);
-  const [to, setTo] = useState<Record<Target, string>>({ mail: '', whatsapp: '', openai: '' });
+  const [to, setTo] = useState<Record<Target, string>>({ mail: '', whatsapp: '', openai: '', brain: '' });
   const [busy, setBusy] = useState<Target | null>(null);
 
   useEffect(() => {
@@ -370,7 +373,7 @@ function Connections() {
   return (
     <section className="card">
       <h2>Verifica collegamenti</h2>
-      <p className="muted">Salva le impostazioni, poi premi Prova: Email e WhatsApp inviano un messaggio di prova, OpenAI controlla la chiave.</p>
+      <p className="muted">Salva le impostazioni, poi premi Prova: Email e WhatsApp inviano un messaggio di prova, OpenAI controlla la chiave, Cervello fa rispondere il modello e misura quanto ci mette.</p>
       <ul className="list">
         {TARGETS.map(([t, label, placeholder]) => (
           <li key={t} className="row">

@@ -1,6 +1,6 @@
 import { find, withDefaults, type DB } from '../store/index.js';
 import { googleAvailable, tokenRequest } from './google.js';
-import { activeUsers, getSettings, saveSettings, type UserSettings } from './settings.js';
+import { activeUsers, getSettings, saveSettings, withBrain, type UserSettings } from './settings.js';
 
 const API = 'https://www.googleapis.com/drive/v3/files';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
@@ -32,7 +32,7 @@ export const driveConnected = (s: UserSettings) => Boolean(s.integrations.driveR
 
 export async function exportUserData(db: DB, userId: number, now = new Date()): Promise<Backup> {
   const s = await getSettings(db, userId);
-  const { customLlmApiKey: _key, ...engine } = s.engine;
+  const { customLlmApiKey: _key, codexApiKey: _codexKey, ...engine } = s.engine;
   const tables: Backup['tables'] = {};
   for (const t of TABLES) {
     tables[t] = (await find<Record<string, unknown>>(db, t, { where: { user_id: userId }, order: [['id', 'asc']] })).map(({ id: _id, user_id: _u, ...row }) => row);
@@ -57,7 +57,7 @@ export async function importUserData(db: DB, userId: number, data: Backup) {
   }
   if (plain(data.settings)) {
     const { profile, engine, automations } = data.settings;
-    await saveSettings(db, userId, { profile, engine, automations });
+    await saveSettings(db, userId, { profile, engine: plain(engine) ? withBrain(engine as Partial<UserSettings['engine']>) : engine, automations });
   }
   return counts;
 }
