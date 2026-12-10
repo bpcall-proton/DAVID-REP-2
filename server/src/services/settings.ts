@@ -32,6 +32,8 @@ export interface UserSettings {
     customLlmApiKey: string;
     codexEnabled: boolean;
     codexModel: string;
+    codexApiKey: string;
+    brain: 'codex' | 'luna' | 'custom';
   };
   integrations: {
     /** Chiave OpenAI assegnata dall'admin: ha la precedenza e il cliente non può cambiarla. */
@@ -78,6 +80,7 @@ export interface UserSettings {
 
 export const SECRET_FIELDS = [
   'engine.customLlmApiKey',
+  'engine.codexApiKey',
   'integrations.adminOpenaiKey',
   'integrations.openaiApiKey',
   'integrations.smtpPass',
@@ -118,6 +121,8 @@ export const defaultSettings = (): UserSettings => ({
     customLlmApiKey: '',
     codexEnabled: false,
     codexModel: '',
+    codexApiKey: '',
+    brain: 'codex',
   },
   integrations: {
     adminOpenaiKey: '',

@@ -1,7 +1,7 @@
 import { config } from '../config.js';
 import type { DB } from '../store/index.js';
 import { buildInstructions, toolsFor, type ToolDef } from './assistant.js';
-import { openaiFor } from './openai.js';
+import { reason } from './brain.js';
 import { getSettings, type UserSettings } from './settings.js';
 import { runTool } from './tools.js';
 
@@ -9,7 +9,7 @@ export const novaExpression = 'Parla come una donna vera: tono caldo, sorridente
 export function novaSession(s: UserSettings) {
   return {
     type: 'realtime' as const, model: config.novaRealtimeModel,
-    instructions: `Sei ${s.profile.assistantName}. ${novaExpression} Non rispondere autonomamente: il server Luna prepara ogni risposta. Pronuncia il testo autorizzato senza aggiungere fatti o conferme.`,
+    instructions: `Sei ${s.profile.assistantName}. ${novaExpression} Non rispondere autonomamente: il server (Codex o il vostro LLM) prepara ogni risposta. Pronuncia il testo autorizzato senza aggiungere fatti o conferme.`,
     output_modalities: ['audio'],
     audio: { input: { noise_reduction: { type: 'near_field' }, transcription: { model: config.novaTranscribeModel }, turn_detection: { type: 'server_vad', threshold: 0.67, prefix_padding_ms: 420, silence_duration_ms: 850, create_response: false, interrupt_response: false } }, output: { voice: config.novaVoice } },
     tools: [], tool_choice: 'none',
@@ -18,7 +18,7 @@ export function novaSession(s: UserSettings) {
 export const askLunaTool: ToolDef = {
   type: 'function',
   name: 'ask_luna',
-  description: 'Passa a Luna, il modello che ragiona, una richiesta complessa in più passaggi (organizzare più impegni, confrontare opzioni, preparare un testo). Per le richieste semplici usa direttamente gli altri strumenti.',
+  description: 'Passa al cervello di Sofia (Codex o il vostro LLM), il modello che ragiona, una richiesta complessa in più passaggi (organizzare più impegni, confrontare opzioni, preparare un testo). Per le richieste semplici usa direttamente gli altri strumenti.',
   parameters: { type: 'object', properties: { request: { type: 'string', description: 'La richiesta completa del titolare con tutti i dettagli' } }, required: ['request'] },
 };
 
@@ -68,41 +68,20 @@ export function directSession(s: UserSettings, knowledge: string) {
 export type NovaMessage = { role: 'user' | 'assistant'; content: string };
 export async function novaReply(db: DB, userId: number, history: NovaMessage[], message: string, knowledge: string) {
   const s = await getSettings(db, userId);
-  const client = openaiFor(s).withOptions({ timeout: 28000, maxRetries: 0 });
-  const definitions = toolsFor('web', s);
-  const tools = definitions.map(t => ({ type: 'function' as const, function: { name: t.name, description: t.description, parameters: t.parameters } }));
-  const messages: any[] = [{ role: 'system', content: buildInstructions('web', s, knowledge) + '\n' + novaExpression + '\nNon annunciare operazioni prima di averle eseguite: restituisci solo la risposta finale da pronunciare. Non inventare risultati.' }, ...history.slice(-24), { role: 'user', content: message }];
-  const usage = { backend_in: 0, backend_cached: 0, backend_out: 0 };
   const panels: string[] = [];
   const device: Record<string, unknown>[] = [];
-  for (let i = 0; i < 5; i++) {
-    const r = await client.chat.completions.create({ model: config.novaReasoningModel, messages, tools, tool_choice: 'auto', ...(config.novaReasoningModel.startsWith('gpt-6') ? { reasoning_effort: 'none' as const } : {}) });
-    const cached = r.usage?.prompt_tokens_details?.cached_tokens ?? 0;
-    usage.backend_in += Math.max(0, (r.usage?.prompt_tokens ?? 0) - cached);
-    usage.backend_cached += cached;
-    usage.backend_out += r.usage?.completion_tokens ?? 0;
-    const m = r.choices[0]?.message;
-    if (!m) throw new Error('Luna non ha restituito una risposta');
-    if (!m.tool_calls?.length) {
-      const text = m.content?.trim();
-      if (!text) throw new Error('Risposta Luna vuota');
-      return { text, usage, panels, device };
-    }
-    messages.push(m);
-    for (const call of m.tool_calls) {
-      if (call.type !== 'function') continue;
-      let output: unknown;
-      try {
-        const args = JSON.parse(call.function.arguments || '{}');
-        if (!definitions.some(t => t.name === call.function.name)) throw new Error('Strumento non autorizzato');
-        if (call.function.name === 'open_panel') panels.push(String(args.panel ?? 'nessuno'));
-        if (call.function.name === 'open_on_device') {
-          device.push(args);
-          output = { ok: true, nota: 'Si apre sul dispositivo del titolare già compilata: deve solo toccare Invia o Chiama.' };
-        } else output = await runTool(db, userId, call.function.name, args, 'web');
-      } catch (e) { output = { error: (e as Error).message }; }
-      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(output ?? null) });
-    }
-  }
-  return { text: 'Non ho concluso tutte le verifiche. Controlliamo il risultato prima di riprovare.', usage, panels, device };
+  const { text, usage } = await reason(s, {
+    instructions: buildInstructions('web', s, knowledge) + '\n' + novaExpression + '\nNon annunciare operazioni prima di averle eseguite: restituisci solo la risposta finale da pronunciare. Non inventare risultati.',
+    input: [...history.slice(-24), { role: 'user', content: message }],
+    tools: toolsFor('web', s),
+    onTool: async (name, args) => {
+      if (name === 'open_panel') panels.push(String(args.panel ?? 'nessuno'));
+      if (name === 'open_on_device') {
+        device.push(args);
+        return { ok: true, nota: 'Si apre sul dispositivo del titolare già compilata: deve solo toccare Invia o Chiama.' };
+      }
+      return runTool(db, userId, name, args, 'web');
+    },
+  });
+  return { text: text || 'Non ho concluso tutte le verifiche. Controlliamo il risultato prima di riprovare.', usage, panels, device };
 }

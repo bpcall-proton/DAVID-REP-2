@@ -156,11 +156,12 @@ describe('voce GPT-Live', () => {
     expect(noPhone.statusCode).toBe(400);
   });
 
-  it('voce diretta: gpt-realtime-2.1 risponde da sola, con gli strumenti e ask_luna', async () => {
+  it('voce diretta: gpt-realtime-2.1 risponde da sola, ask_luna ragiona con Codex e gli strumenti', async () => {
     const { config } = await import('../src/config.js');
     const h = await voiceUser('diretta@test.it');
     let body = '';
     const urls: string[] = [];
+    const reqs: any[] = [];
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
       if (!String(url).startsWith('https://')) return new Response('');
       urls.push(String(url));
@@ -168,8 +169,14 @@ describe('voce GPT-Live', () => {
         body = await new Response(init.body as BodyInit).text();
         return new Response('v=0 diretta', { status: 201, headers: { 'content-type': 'application/sdp' } });
       }
-      const usage = { prompt_tokens: 100, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 40 } };
-      return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Fatto, ho organizzato tutto.' } }], usage }), { status: 200, headers: { 'content-type': 'application/json' } });
+      const req = JSON.parse(String(init.body));
+      reqs.push(req);
+      const usage = { input_tokens: 100, output_tokens: 20, input_tokens_details: { cached_tokens: 40 } };
+      const json = (o: object) => new Response(JSON.stringify({ id: `resp_${reqs.length}`, object: 'response', usage, ...o }), { status: 200, headers: { 'content-type': 'application/json' } });
+      const text = (t: string) => json({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: t, annotations: [] }] }] });
+      if (req.previous_response_id) return text('Fatto, ho organizzato tutto.');
+      if (JSON.stringify(req.input).includes('organizza')) return json({ output: [{ type: 'function_call', call_id: 'c1', name: 'list_appointments', arguments: '{}' }] });
+      return text('OK');
     });
     config.voiceMode = 'direct';
     try {
@@ -179,7 +186,13 @@ describe('voce GPT-Live', () => {
       for (const t of ['server_vad', '"silence_duration_ms":500', '"create_response":true', 'ask_luna', 'end_conversation', 'mia figlia', 'mattina o sera', 'giovedì 9 dicembre alle 21', 'create_appointment', 'gpt-4o-mini-transcribe'])
         expect(body).toContain(t);
       const luna = await app.inject({ method: 'POST', url: '/api/tools/call', headers: h, payload: { name: 'ask_luna', args: { request: 'organizza la settimana' } } });
-      expect(luna.json()).toMatchObject({ output: { answer: 'Fatto, ho organizzato tutto.' }, usage: { backend_in: 60, backend_cached: 40, backend_out: 20 } });
+      expect(luna.json()).toMatchObject({ output: { answer: 'Fatto, ho organizzato tutto.' }, usage: { backend_in: 120, backend_cached: 80, backend_out: 40 } });
+      expect(reqs[0]).toMatchObject({ model: 'gpt-6.2-sol', reasoning: { effort: 'low' } });
+      expect(reqs[0].tools.map((t: any) => t.name)).toContain('create_appointment');
+      expect(reqs[1]).toMatchObject({ previous_response_id: 'resp_1', input: [{ type: 'function_call_output', call_id: 'c1' }] });
+      expect((await app.inject({ method: 'GET', url: '/api/integrations/status', headers: h })).json()).toMatchObject({ brain: true });
+      const test = await app.inject({ method: 'POST', url: '/api/integrations/test', headers: h, payload: { target: 'brain' } });
+      expect(test.json().detail).toMatch(/^Codex \(gpt-6\.2-sol\) risponde in \d+,\d s$/);
     } finally {
       config.voiceMode = 'legacy';
     }
