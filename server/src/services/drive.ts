@@ -1,6 +1,6 @@
 import { find, withDefaults, type DB } from '../store/index.js';
 import { googleAvailable, tokenRequest } from './google.js';
-import { activeUsers, getSettings, saveSettings, type UserSettings } from './settings.js';
+import { activeUsers, getSettings, saveSettings, withBrain, type UserSettings } from './settings.js';
 
 const API = 'https://www.googleapis.com/drive/v3/files';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
@@ -57,7 +57,7 @@ export async function importUserData(db: DB, userId: number, data: Backup) {
   }
   if (plain(data.settings)) {
     const { profile, engine, automations } = data.settings;
-    await saveSettings(db, userId, { profile, engine, automations });
+    await saveSettings(db, userId, { profile, engine: plain(engine) ? withBrain(engine as Partial<UserSettings['engine']>) : engine, automations });
   }
   return counts;
 }

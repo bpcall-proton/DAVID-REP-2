@@ -191,12 +191,16 @@ function setPath(o: Obj, path: string, value: unknown) {
   target[last] = value;
 }
 
+/** Impostazioni precedenti al cervello: chi in Pro usava già il proprio LLM continua a usarlo. */
+export function withBrain(e: Partial<UserSettings['engine']> | undefined) {
+  if (e && !e.brain) e.brain = e.mode === 'pro' && e.customLlmBaseUrl && e.customLlmModel ? 'custom' : 'codex';
+  return e;
+}
+
 async function readRaw(db: DB, userId: number): Promise<UserSettings> {
   const row = (await db.get('settings', userId)) as { data: string } | undefined;
   const saved = row ? JSON.parse(row.data) : {};
-  const e = saved.engine;
-  // Account precedenti al cervello: chi in Pro usava già il proprio LLM continua a usarlo.
-  if (e && !e.brain) e.brain = e.mode === 'pro' && e.customLlmBaseUrl && e.customLlmModel ? 'custom' : 'codex';
+  withBrain(saved.engine);
   return merge(defaultSettings(), saved);
 }
 
