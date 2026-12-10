@@ -32,7 +32,7 @@ export const driveConnected = (s: UserSettings) => Boolean(s.integrations.driveR
 
 export async function exportUserData(db: DB, userId: number, now = new Date()): Promise<Backup> {
   const s = await getSettings(db, userId);
-  const { customLlmApiKey: _key, ...engine } = s.engine;
+  const { customLlmApiKey: _key, codexApiKey: _codexKey, ...engine } = s.engine;
   const tables: Backup['tables'] = {};
   for (const t of TABLES) {
     tables[t] = (await find<Record<string, unknown>>(db, t, { where: { user_id: userId }, order: [['id', 'asc']] })).map(({ id: _id, user_id: _u, ...row }) => row);
